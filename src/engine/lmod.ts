@@ -26,9 +26,18 @@ module() {
 ml() {
   if [ "$#" -eq 0 ]; then
     __lmod_eval list
-  else
-    module load "$@"
+    return $?
   fi
+  case "$1" in
+    avail|av|spider|list|show|display|help|-h|--help|load|add|unload|rm|del|swap|switch|purge|reset)
+      module "$@"
+      ;;
+    *)
+      local __lmod_eval_script
+      __lmod_eval_script="$(__lmod_eval ml "$@")" || return $?
+      eval "$__lmod_eval_script"
+      ;;
+  esac
 }
 
 logout() {
@@ -76,6 +85,34 @@ function resolveModuleSpec(profile: ClusterProfile, query: string): ModuleSpec |
   const matchingPrefix = profile.modules.filter(m => m.id.split('/')[0] === query || m.family === query)
   if (!matchingPrefix.length) return undefined
   return matchingPrefix.find(m => m.default) ?? matchingPrefix.at(-1)
+}
+
+function applyLoadQuery(
+  profile: ClusterProfile,
+  next: string[],
+  notices: string[],
+  query: string,
+): { ok: true } | { ok: false; stderr: string } {
+  const spec = resolveModuleSpec(profile, query)
+  if (!spec) {
+    return {
+      ok: false,
+      stderr: `Lmod has detected the following error: The following module(s) are unknown: "${query}"\nTry "module avail" to view available modules.\n`,
+    }
+  }
+  // Auto-replace conflicting module in the same family (authentic Lmod behavior)
+  const conflictIdx = next.findIndex(existingId => {
+    const existingSpec = profile.modules.find(m => m.id === existingId)
+    return existingSpec && existingSpec.family === spec.family && existingSpec.id !== spec.id
+  })
+  if (conflictIdx >= 0) {
+    const replaced = next[conflictIdx]
+    next[conflictIdx] = spec.id
+    notices.push(`Lmod is automatically replacing "${replaced}" with "${spec.id}".`)
+  } else if (!next.includes(spec.id)) {
+    next.push(spec.id)
+  }
+  return { ok: true }
 }
 
 function computeEnvironmentTransition(
@@ -164,6 +201,7 @@ export function createLmodCommand(
           '  module purge                 Unload all modules',
           '  module show <name>           Display environment changes for a module',
           '  module spider [pattern]      Search module descriptions',
+          '  ml [subcommand | [-]name...] Shorthand: "ml" lists, "ml av" searches, "ml foo -bar" loads/unloads',
           '',
         ].join('\n'),
         stderr: '',
@@ -307,25 +345,39 @@ export function createLmodCommand(
       const notices: string[] = []
 
       for (const query of rest) {
-        const spec = resolveModuleSpec(profile, query)
-        if (!spec) {
+        const res = applyLoadQuery(profile, next, notices, query)
+        if (!res.ok) {
+          return { stdout: '', stderr: res.stderr, exitCode: 1 }
+        }
+      }
+
+      return {
+        stdout: computeEnvironmentTransition(profile, ctx.env, next),
+        stderr: notices.length ? `${notices.join('\n')}\n` : '',
+        exitCode: 0,
+      }
+    }
+
+    if (sub === 'ml') {
+      let next = [...loaded]
+      const notices: string[] = []
+
+      for (const token of rest) {
+        if (token === '-' || token.startsWith('--')) {
           return {
             stdout: '',
-            stderr: `Lmod has detected the following error: The following module(s) are unknown: "${query}"\nTry "module avail" to view available modules.\n`,
+            stderr: `Lmod error: unknown option "${token}". Try "ml --help".\n`,
             exitCode: 1,
           }
         }
-        // Auto-replace conflicting module in the same family (authentic Lmod behavior)
-        const conflictIdx = next.findIndex(existingId => {
-          const existingSpec = profile.modules.find(m => m.id === existingId)
-          return existingSpec && existingSpec.family === spec.family && existingSpec.id !== spec.id
-        })
-        if (conflictIdx >= 0) {
-          const replaced = next[conflictIdx]
-          next[conflictIdx] = spec.id
-          notices.push(`Lmod is automatically replacing "${replaced}" with "${spec.id}".`)
-        } else if (!next.includes(spec.id)) {
-          next.push(spec.id)
+        if (token.startsWith('-')) {
+          const unloadQuery = token.slice(1)
+          next = next.filter(id => id !== unloadQuery && !id.startsWith(`${unloadQuery}/`))
+          continue
+        }
+        const res = applyLoadQuery(profile, next, notices, token)
+        if (!res.ok) {
+          return { stdout: '', stderr: res.stderr, exitCode: 1 }
         }
       }
 

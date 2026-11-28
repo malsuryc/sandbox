@@ -895,14 +895,39 @@ export class SandboxSession {
 
     const first = tokens[0]
     const second = tokens[1]
-    if ((first === 'module' || first === 'ml') && tokens.length === 2) {
-      const subs = ['avail', 'list', 'load', 'unload', 'swap', 'purge', 'show', 'spider']
-      return subs.filter(s => s.startsWith(current))
+    const moduleSubs = ['avail', 'list', 'load', 'unload', 'swap', 'purge', 'show', 'spider']
+    const moduleArgSubs = [
+      'load',
+      'add',
+      'show',
+      'display',
+      'unload',
+      'rm',
+      'del',
+      'swap',
+      'switch',
+      'avail',
+      'av',
+      'spider',
+    ]
+    const moduleNoArgSubs = ['list', 'purge', 'reset', 'help', '-h', '--help']
+    if (first === 'module' && tokens.length === 2) {
+      return moduleSubs.filter(s => s.startsWith(current))
     }
-    if (
-      (first === 'module' && ['load', 'add', 'show', 'unload', 'swap'].includes(second ?? '')) ||
-      (first === 'ml' && tokens.length >= 2)
-    ) {
+    if (first === 'module' && moduleArgSubs.includes(second ?? '')) {
+      return this.profile.modules.map(m => m.id).filter(id => id.startsWith(current))
+    }
+    if (first === 'ml' && tokens.length === 2) {
+      if (current.startsWith('-')) {
+        return this.profile.modules.map(m => `-${m.id}`).filter(id => id.startsWith(current))
+      }
+      return [...moduleSubs, ...this.profile.modules.map(m => m.id)].filter(c => c.startsWith(current))
+    }
+    if (first === 'ml' && tokens.length >= 3) {
+      if (moduleNoArgSubs.includes(second ?? '')) return []
+      if (current.startsWith('-') && !moduleArgSubs.includes(second ?? '')) {
+        return this.profile.modules.map(m => `-${m.id}`).filter(id => id.startsWith(current))
+      }
       return this.profile.modules.map(m => m.id).filter(id => id.startsWith(current))
     }
     if (first === 'ssh' && tokens.length === 2) {

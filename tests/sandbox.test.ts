@@ -61,6 +61,54 @@ describe('Engine A — Lmod environment management', () => {
     const afterPurge = await session.run('nvcc --version')
     assert.equal(afterPurge.exitCode, 127)
   })
+
+  it('supports Lmod ml subcommands (av, avail, spider, show, purge) and +/- shorthand load/unload', async () => {
+    const session = new SandboxSession({
+      mission: firstGpuSweepMission,
+      slurmDelaysMs: { pending: 0, run: 0 },
+    })
+
+    const emptyList = await session.run('ml')
+    assert.equal(emptyList.exitCode, 0)
+    assert.equal(emptyList.stdout, 'No modules loaded\n')
+
+    const avShort = await session.run('ml av')
+    assert.equal(avShort.exitCode, 0)
+    assert.match(avShort.stdout, /\/etc\/modulefiles/)
+    assert.match(avShort.stdout, /cuda\/12\.8 \(D\)/)
+
+    // "ml av" satisfies the mission's software-inspection checkpoint
+    const evalAfterMlAv = await session.evaluateMission()
+    assert.equal(evalAfterMlAv?.checkpoints[0]?.passed, true)
+
+    const avFiltered = await session.run('ml avail cuda')
+    assert.equal(avFiltered.exitCode, 0)
+    assert.match(avFiltered.stdout, /cuda\/11\.8/)
+    assert.doesNotMatch(avFiltered.stdout, /openmpi/)
+
+    // Shorthand load + -module unload in one command
+    const mlLoad = await session.run('ml gcc/13.2 cuda/12.8')
+    assert.equal(mlLoad.exitCode, 0)
+    assert.deepEqual(session.loadedModules, ['gcc/13.2', 'cuda/12.8'])
+
+    const mlSwapAndUnload = await session.run('ml -gcc cuda/11.8')
+    assert.equal(mlSwapAndUnload.exitCode, 0)
+    assert.match(mlSwapAndUnload.stderr, /replacing "cuda\/12\.8" with "cuda\/11\.8"/)
+    assert.deepEqual(session.loadedModules, ['cuda/11.8'])
+
+    const mlUnload = await session.run('ml -cuda/11.8')
+    assert.equal(mlUnload.exitCode, 0)
+    assert.deepEqual(session.loadedModules, [])
+
+    const mlUnknown = await session.run('ml unknown_pkg')
+    assert.equal(mlUnknown.exitCode, 1)
+    assert.match(mlUnknown.stderr, /The following module\(s\) are unknown: "unknown_pkg"/)
+
+    // Tab completion handles subcommands, module IDs, and -module unload shorthand
+    assert.deepEqual(await session.complete('ml av'), ['avail'])
+    assert.deepEqual(await session.complete('ml cu'), ['cuda/11.8', 'cuda/12.8'])
+    assert.deepEqual(await session.complete('ml -cu'), ['-cuda/11.8', '-cuda/12.8'])
+  })
 })
 
 describe('Engine A — Login vs Compute boundary & Slurm scheduler', () => {

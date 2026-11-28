@@ -47,6 +47,13 @@ const TLDR_PAGES: Readonly<Record<string, string>> = {
     '  module list            Show currently loaded modules',
     '  module purge           Unload all active modules',
   ].join('\n'),
+  ml: [
+    'ml (Lmod shorthand) — Fast front-end for module list, subcommands, and load/unload.',
+    '  ml                     List currently loaded modules',
+    '  ml av                  List available toolkits (same as "module avail")',
+    '  ml cuda/12.8           Load cuda/12.8 into current shell',
+    '  ml -cuda/12.8          Unload cuda/12.8 ("ml -cuda/12.8 cuda/11.8" swaps in one command)',
+  ].join('\n'),
   'nvidia-smi': [
     'nvidia-smi — Display NVIDIA GPU device status and memory usage.',
     '  Note: login01 has no GPUs attached. Run via sbatch or srun on gpu-a30 / gpu-4090d.',

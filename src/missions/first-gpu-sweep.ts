@@ -94,7 +94,7 @@ export const firstGpuSweepMission: MissionSpec = {
   ],
   async evaluate(state) {
     const inspected = state.commandHistory.some(cmd =>
-      /\b(sinfo|scontrol|module\s+(avail|av|spider))\b/.test(cmd),
+      /\b(sinfo|scontrol|(?:module|ml)\s+(avail|av|spider))\b/.test(cmd),
     )
 
     const scratchReady = await state.isDirectory('/scratch/cadet/results')
