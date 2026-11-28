@@ -10,6 +10,12 @@ export interface BatchExecInput {
   readonly env: Record<string, string>
 }
 
+export interface InteractiveShellAllocation {
+  readonly job: SlurmJob
+  readonly cwd: string
+  readonly env: Record<string, string>
+}
+
 export interface SlurmSchedulerOptions {
   readonly profile: ClusterProfile
   readonly fs: InMemoryFs
@@ -17,6 +23,8 @@ export interface SlurmSchedulerOptions {
   readonly runDelayMs?: number
   readonly firstJobId?: number
   readonly executeOnCompute: (input: BatchExecInput) => Promise<BashExecResult>
+  readonly onEnterInteractiveShell?: (alloc: InteractiveShellAllocation) => void
+  readonly onCancelInteractiveJob?: (jobId: number) => void
   readonly onStateChange?: () => void
   readonly onCommandInspect?: (command: string) => void
 }
@@ -292,6 +300,16 @@ export class SlurmScheduler {
     this.jobs.length = 0
   }
 
+  finishInteractiveJob(jobId: number, exitCode = 0): void {
+    const job = this.jobs.find(j => j.id === jobId)
+    if (!job || (job.state !== 'R' && job.state !== 'PD')) return
+    job.exitCode = exitCode
+    job.elapsedSeconds = Math.max(1, Math.round((Date.now() - job.submittedAtMs) / 1000))
+    job.state = exitCode === 0 ? 'CD' : 'F'
+    job.reason = exitCode === 0 ? 'None' : 'NonZeroExitCode'
+    this.opts.onStateChange?.()
+  }
+
   private scheduleJobExecution(
     job: SlurmJob,
     scriptContent: string,
@@ -477,6 +495,7 @@ export class SlurmScheduler {
             this.cancelledIds.add(job.id)
             job.state = 'CA'
             job.reason = 'CancelledByUser'
+            this.opts.onCancelInteractiveJob?.(job.id)
           }
         }
         this.opts.onStateChange?.()
@@ -492,6 +511,7 @@ export class SlurmScheduler {
           this.cancelledIds.add(job.id)
           job.state = 'CA'
           job.reason = 'CancelledByUser'
+          this.opts.onCancelInteractiveJob?.(job.id)
         }
       }
       this.opts.onStateChange?.()
@@ -696,7 +716,13 @@ export class SlurmScheduler {
       this.opts.onCommandInspect?.('srun')
       if (!args.length || args.includes('--help') || args.includes('-h')) {
         return {
-          stdout: 'Usage: srun [options] <command> [args...]\nExample: srun --partition=gpu-a30 --gpus-per-node=1 nvidia-smi\n',
+          stdout: [
+            'Usage: srun [options] <command> [args...]',
+            'Examples:',
+            '  srun --partition=gpu-a30 --gpus-per-node=1 nvidia-smi',
+            '  srun --partition=gpu-a30 --gpus-per-node=1 --pty /bin/bash',
+            '',
+          ].join('\n'),
           stderr: '',
           exitCode: args.length ? 0 : 1,
         }
@@ -705,10 +731,10 @@ export class SlurmScheduler {
         nodes: 1,
         cpusPerTask: 1,
         gpusPerNode: 0,
-        timeLimit: '00:05:00',
+        timeLimit: '00:30:00',
         exportAll: true,
       }
-      // Strip --pty if user types interactive srun habit
+      const wantsPty = args.includes('--pty')
       const filteredArgs = args.filter(a => a !== '--pty')
       const parsed = applyFlags(filteredArgs, req)
       if (parsed.error) {
@@ -725,22 +751,78 @@ export class SlurmScheduler {
       }
 
       const visibleGpus = Array.from({ length: req.gpusPerNode }, (_, idx) => String(idx)).join(',')
+      const workDir = req.chdir ? this.opts.fs.resolvePath(ctx.cwd, req.chdir) : ctx.cwd
       const env: Record<string, string> = {}
-      for (const [k, v] of ctx.env.entries()) {
-        if (k !== '?') env[k] = v
+      if (req.exportAll) {
+        for (const [k, v] of ctx.env.entries()) {
+          if (k !== '?') env[k] = v
+        }
+      } else {
+        env.HOME = this.opts.profile.homeDir
+        env.USER = this.opts.profile.user
+        env.LOGNAME = this.opts.profile.user
+        env.SHELL = '/bin/bash'
+        env.PATH = BASE_SYSTEM_PATH
+        env.SCRATCH = this.opts.profile.scratchDir
       }
       env.HOSTNAME = alloc.node.name
+      env.PWD = workDir
+      env.SLURM_CLUSTER_NAME = this.opts.profile.id
       env.SLURM_JOB_PARTITION = alloc.partition.name
       env.SLURM_JOB_NODELIST = alloc.node.name
+      env.SLURM_NODELIST = alloc.node.name
+      env.SLURM_NNODES = String(req.nodes)
       env.SLURM_CPUS_PER_TASK = String(req.cpusPerTask)
       env.SLURM_GPUS_ON_NODE = String(req.gpusPerNode)
       env.CUDA_VISIBLE_DEVICES = visibleGpus
+
+      const targetProg = basename(parsed.rest[0]!)
+      const shellTargets = new Set(['bash', 'sh', 'zsh'])
+      const onlyShellFlags = parsed.rest.slice(1).every(a => a === '-i' || a === '-l' || a === '--login')
+      if (wantsPty && shellTargets.has(targetProg) && onlyShellFlags && this.opts.onEnterInteractiveShell) {
+        const jobId = this.nextJobId++
+        env.SLURM_JOB_ID = String(jobId)
+        env.SLURM_JOBID = String(jobId)
+        const job: SlurmJob = {
+          id: jobId,
+          name: req.jobName ?? 'interactive',
+          user: this.opts.profile.user,
+          partition: alloc.partition.name,
+          nodes: req.nodes,
+          cpusPerTask: req.cpusPerTask,
+          gpusPerNode: req.gpusPerNode,
+          memoryMiB: alloc.memMiB,
+          timeLimit: req.timeLimit,
+          scriptPath: parsed.rest.join(' '),
+          workDir,
+          stdoutPath: '(interactive pty)',
+          stderrPath: '(interactive pty)',
+          submittedAtMs: Date.now(),
+          state: 'R',
+          reason: 'None',
+          nodelist: alloc.node.name,
+          exitCode: 0,
+          elapsedSeconds: 1,
+        }
+        this.jobs.push(job)
+        this.opts.onEnterInteractiveShell({ job, cwd: workDir, env })
+        this.opts.onStateChange?.()
+        return {
+          stdout: [
+            `srun: job ${jobId} queued and waiting for resources`,
+            `srun: job ${jobId} has been allocated resources (${alloc.node.name}, ${req.gpusPerNode} GPU${req.gpusPerNode === 1 ? '' : 's'})`,
+            '',
+          ].join('\n'),
+          stderr: '',
+          exitCode: 0,
+        }
+      }
 
       const quotedCmd = parsed.rest.map(t => `'${t.replace(/'/g, `'\\''`)}'`).join(' ')
       const res = await this.opts.executeOnCompute({
         scriptBody: quotedCmd,
         scriptArgs: [],
-        cwd: ctx.cwd,
+        cwd: workDir,
         env,
       })
       return {

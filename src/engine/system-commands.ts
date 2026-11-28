@@ -36,8 +36,9 @@ const TLDR_PAGES: Readonly<Record<string, string>> = {
     '  sacct                  Show JobID, JobName, Partition, State, and ExitCode',
   ].join('\n'),
   srun: [
-    'srun — Launch a command directly inside a Slurm compute allocation.',
+    'srun — Launch a command or interactive shell inside a Slurm compute allocation.',
     '  srun --partition=gpu-a30 --gpus-per-node=1 nvidia-smi',
+    '  srun --partition=gpu-a30 --gpus-per-node=1 --pty /bin/bash   (interactive node shell; type "exit" to leave)',
   ].join('\n'),
   module: [
     'module (Lmod) — Modify current shell environment to activate Spack software.',
@@ -50,6 +51,18 @@ const TLDR_PAGES: Readonly<Record<string, string>> = {
     'nvidia-smi — Display NVIDIA GPU device status and memory usage.',
     '  Note: login01 has no GPUs attached. Run via sbatch or srun on gpu-a30 / gpu-4090d.',
   ].join('\n'),
+  nano: [
+    'nano — Beginner-friendly terminal file editor.',
+    '  nano job.sh            Open job.sh in the terminal buffer (Ctrl+O / Ctrl+S save, Ctrl+X exit)',
+  ].join('\n'),
+  vim: [
+    'vim — Modal terminal file editor (Normal, Insert, and :command modes).',
+    '  vim job.sh             Press "i" to insert, "Esc" for Normal mode, ":wq" to save & quit, ":q!" to discard',
+  ].join('\n'),
+  ssh: [
+    'ssh — Connect to a node (compute nodes require an active Slurm job via pam_slurm_adopt).',
+    '  ssh gpu01              Attach to gpu01 if you hold a running (R) Slurm allocation there',
+  ].join('\n'),
 }
 
 export interface SystemCommandHooks {
@@ -57,6 +70,16 @@ export interface SystemCommandHooks {
   onHardwareInspect?: (cmd: string) => void
   onProcessSeen?: (pids: readonly number[]) => void
   onProcessKilled?: (pid: number) => void
+  onOpenEditor?: (
+    kind: 'nano' | 'vim',
+    rawPath: string,
+    cwd: string,
+  ) => Promise<{ ok: true } | { ok: false; message: string }>
+  onAttachSshNode?: (
+    targetHost: string,
+    cwd: string,
+    env: ReadonlyMap<string, string>,
+  ) => Promise<{ ok: true; message?: string } | { ok: false; message: string; exitCode?: number }>
 }
 
 export function createSystemCommands(
@@ -73,14 +96,31 @@ export function createSystemCommands(
     const host = ctx.env.get('HOSTNAME') || profile.loginHost
     const node = resolveCurrentNode(profile, host)
     const totalCpus = node.sockets * node.coresPerSocket
+    const numaLines: string[] = []
+    for (let s = 0; s < node.sockets; s++) {
+      const start = s * node.coresPerSocket
+      const end = start + node.coresPerSocket - 1
+      numaLines.push(`NUMA node${s} CPU(s):       ${start}-${end}`)
+    }
+    const cacheLines = node.caches
+      ? [
+          `L1d cache:               ${node.caches.l1d}`,
+          `L1i cache:               ${node.caches.l1i}`,
+          `L2 cache:                ${node.caches.l2}`,
+          `L3 cache:                ${node.caches.l3}`,
+        ]
+      : []
     const lines = [
       'Architecture:            x86_64',
       'CPU op-mode(s):          32-bit, 64-bit',
       `CPU(s):                  ${totalCpus}`,
-      `Model name:              ${node.cpuModel}`,
-      `Socket(s):               ${node.sockets}`,
+      `Thread(s) per core:      1`,
       `Core(s) per socket:      ${node.coresPerSocket}`,
+      `Socket(s):               ${node.sockets}`,
       `NUMA node(s):            ${node.sockets}`,
+      `Model name:              ${node.cpuModel}`,
+      ...cacheLines,
+      ...numaLines,
       `Host role:               ${node.role === 'login' ? 'shared login node (no heavy compute)' : `compute node (${node.partition})`}`,
       '',
     ]
@@ -281,5 +321,74 @@ export function createSystemCommands(
     }
   })
 
-  return [hostnameCmd, lscpuCmd, freeCmd, nvidiaSmiCmd, psCmd, killCmd, tldrCmd, vecBenchCmd]
+  const makeEditorCommand = (cmdName: string, kind: 'nano' | 'vim'): Command =>
+    defineCommand(cmdName, async (args, ctx) => {
+      if (args.includes('--help') || args.includes('-h')) {
+        return {
+          stdout: `${TLDR_PAGES[kind]}\n`,
+          stderr: '',
+          exitCode: 0,
+        }
+      }
+      const fileArg = args.find(a => !a.startsWith('-') && !a.startsWith('+'))
+      if (!fileArg) {
+        return {
+          stdout: '',
+          stderr: `${cmdName}: missing file operand (example: ${cmdName} job.sh)\n`,
+          exitCode: 1,
+        }
+      }
+      if (!hooks.onOpenEditor) {
+        return {
+          stdout: '',
+          stderr: `${cmdName}: interactive terminal editor requires an attached UI session.\n`,
+          exitCode: 1,
+        }
+      }
+      const res = await hooks.onOpenEditor(kind, fileArg, ctx.cwd)
+      if (!res.ok) {
+        return { stdout: '', stderr: `${cmdName}: ${res.message}\n`, exitCode: 1 }
+      }
+      return { stdout: '', stderr: '', exitCode: 0 }
+    })
+
+  const nanoCmd = makeEditorCommand('nano', 'nano')
+  const vimCmd = makeEditorCommand('vim', 'vim')
+  const viCmd = makeEditorCommand('vi', 'vim')
+
+  const sshCmd = defineCommand('ssh', async (args, ctx) => {
+    const positional = args.filter(a => !a.startsWith('-'))
+    const rawTarget = positional[0]
+    if (!rawTarget || args.includes('--help')) {
+      return {
+        stdout: 'Usage: ssh [user@]<hostname>\nCompute nodes only accept SSH when you hold an active Slurm allocation (pam_slurm_adopt).\n',
+        stderr: '',
+        exitCode: rawTarget ? 0 : 255,
+      }
+    }
+    const targetHost = rawTarget.includes('@') ? rawTarget.split('@').at(-1)! : rawTarget
+    if (!hooks.onAttachSshNode) {
+      return { stdout: '', stderr: `ssh: Could not resolve hostname ${targetHost}\n`, exitCode: 255 }
+    }
+    const res = await hooks.onAttachSshNode(targetHost, ctx.cwd, ctx.env)
+    if (!res.ok) {
+      return { stdout: '', stderr: `${res.message}\n`, exitCode: res.exitCode ?? 255 }
+    }
+    return { stdout: res.message ? `${res.message}\n` : '', stderr: '', exitCode: 0 }
+  })
+
+  return [
+    hostnameCmd,
+    lscpuCmd,
+    freeCmd,
+    nvidiaSmiCmd,
+    psCmd,
+    killCmd,
+    tldrCmd,
+    vecBenchCmd,
+    nanoCmd,
+    vimCmd,
+    viCmd,
+    sshCmd,
+  ]
 }

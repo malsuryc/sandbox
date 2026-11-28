@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
-import { CompatShell, SandboxSession, firstGpuSweepMission, STARTER_JOB_SCRIPT } from '../src/index.ts'
+import { CompatShell, SandboxSession } from '../src/index.ts'
+import { firstGpuSweepMission, STARTER_JOB_SCRIPT } from '../src/missions/index.ts'
 
 describe('Engine A — CompatShell & Bash scripting', () => {
   it('persists cwd, exports, exit codes ($?), multi-stage pipes, and loops across turns', async () => {
@@ -152,5 +154,67 @@ done
     // Revert editable file restores broken starter template
     await session.revertEditableFile()
     assert.equal(await session.readFile(firstGpuSweepMission.editableFile.path), STARTER_JOB_SCRIPT)
+  })
+})
+
+describe('Engine A — Interactive srun --pty, ssh pam_slurm_adopt, cache lscpu, and vim/nano', () => {
+  it('pushes and pops interactive compute shells via srun --pty and enforces pam_slurm_adopt on ssh', async () => {
+    const session = new SandboxSession({ slurmDelaysMs: { pending: 0, run: 0 } })
+
+    // ssh to gpu01 without an active allocation is denied by pam_slurm_adopt
+    const denied = await session.run('ssh gpu01')
+    assert.equal(denied.exitCode, 255)
+    assert.match(denied.stderr, /pam_slurm_adopt/)
+    assert.equal(session.host, 'login01')
+
+    // Allocate 2 GPUs interactively on gpu-a30
+    const enter = await session.run('srun --partition=gpu-a30 --gpus-per-node=2 --pty /bin/bash')
+    assert.equal(enter.exitCode, 0)
+    assert.equal(session.host, 'gpu01')
+    assert.equal(session.prompt, 'cadet@gpu01:~$ ')
+    assert.equal(session.shellStack.length, 2)
+    assert.equal(session.jobs[0]?.state, 'R')
+
+    const smi = await session.run('nvidia-smi -L')
+    assert.equal(smi.exitCode, 0)
+    assert.match(smi.stdout, /GPU 0: NVIDIA A30/)
+    assert.match(smi.stdout, /GPU 1: NVIDIA A30/)
+
+    const cpu = await session.run('lscpu')
+    assert.match(cpu.stdout, /CPU\(s\):\s+64/)
+    assert.match(cpu.stdout, /L1d cache:\s+48 KiB/)
+    assert.match(cpu.stdout, /L3 cache:\s+60 MiB/)
+    assert.match(cpu.stdout, /NUMA node0 CPU\(s\):\s+0-31/)
+    assert.match(cpu.stdout, /NUMA node1 CPU\(s\):\s+32-63/)
+
+    // Exit interactive shell -> job transitions to CD and prompt returns to login01
+    const leave = await session.run('exit')
+    assert.equal(leave.exitCode, 0)
+    assert.match(leave.stdout, /Relinquishing job allocation/)
+    assert.equal(session.host, 'login01')
+    assert.equal(session.shellStack.length, 1)
+    assert.equal(session.jobs[0]?.state, 'CD')
+  })
+
+  it('opens vim/nano buffer sessions, saves to shared filesystem, and keeps CSS strictly scoped', async () => {
+    const session = new SandboxSession()
+
+    const openRes = await session.run('vim ~/hello_cluster.sh')
+    assert.equal(openRes.exitCode, 0)
+    assert.equal(openRes.openedEditor?.kind, 'vim')
+    assert.equal(openRes.openedEditor?.isNewFile, true)
+    assert.equal(session.editor?.path, '/home/cadet/hello_cluster.sh')
+
+    await session.saveEditor('#!/bin/bash\necho "edited-in-vim"\n')
+    session.closeEditor()
+    assert.equal(session.editor, null)
+
+    const execRes = await session.run('chmod +x ~/hello_cluster.sh && ~/hello_cluster.sh')
+    assert.equal(execRes.exitCode, 0)
+    assert.equal(execRes.stdout, 'edited-in-vim\n')
+
+    // Verify exported UI stylesheet never leaks unscoped :root, body, or bare element rules
+    const css = readFileSync(new URL('../src/ui/workbench.css', import.meta.url), 'utf8')
+    assert.doesNotMatch(css, /(^|\})\s*(:root|html|body|\*|button)\s*[,{]/m)
   })
 })

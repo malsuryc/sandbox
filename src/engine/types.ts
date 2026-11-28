@@ -4,6 +4,13 @@ export interface GpuSpec {
   readonly count: number
 }
 
+export interface CacheSpec {
+  readonly l1d: string
+  readonly l1i: string
+  readonly l2: string
+  readonly l3: string
+}
+
 export interface NodeSpec {
   readonly name: string
   readonly role: 'login' | 'compute'
@@ -12,6 +19,7 @@ export interface NodeSpec {
   readonly sockets: number
   readonly coresPerSocket: number
   readonly memoryMiB: number
+  readonly caches?: CacheSpec
   readonly gpu?: GpuSpec
   readonly state?: 'idle' | 'mix' | 'alloc' | 'down'
 }
@@ -141,7 +149,26 @@ export interface CommandResult {
   readonly stderr: string
   readonly exitCode: number
   readonly cwd: string
+  readonly host: string
   readonly env: Readonly<Record<string, string>>
+  readonly openedEditor?: EditorSessionState
+}
+
+export interface EditorSessionState {
+  readonly kind: 'nano' | 'vim'
+  readonly path: string
+  readonly displayPath: string
+  readonly initialContent: string
+  readonly isNewFile: boolean
+}
+
+export interface ShellFrameSummary {
+  readonly depth: number
+  readonly host: string
+  readonly cwd: string
+  readonly jobId?: number
+  readonly partition?: string
+  readonly gpusPerNode?: number
 }
 
 export interface MissionCheckpoint {

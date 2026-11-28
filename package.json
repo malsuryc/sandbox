@@ -4,23 +4,40 @@
   "private": true,
   "description": "Zero-backend HPC cluster sandbox (Bash + Slurm + Lmod + /scratch) for static sites",
   "type": "module",
+  "files": [
+    "dist-lib/",
+    "src/",
+    "README.md"
+  ],
   "exports": {
-    ".": "./src/index.ts",
-    "./ui": "./src/ui/workbench.ts"
+    ".": {
+      "types": "./dist-lib/types/index.d.ts",
+      "import": "./dist-lib/index.js"
+    },
+    "./missions": {
+      "types": "./dist-lib/types/missions/index.d.ts",
+      "import": "./dist-lib/missions.js"
+    },
+    "./ui": {
+      "types": "./dist-lib/types/ui/index.d.ts",
+      "import": "./dist-lib/ui.js"
+    },
+    "./ui/styles.css": "./dist-lib/styles.css"
   },
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build:lib": "rm -rf dist-lib && tsc -p tsconfig.lib.json && vite build --config vite.lib.config.ts",
+    "build": "npm run build:lib && tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "node --test \"tests/*.test.ts\"",
     "check": "npm test && npm run build"
   },
   "dependencies": {
-    "@fontsource/ibm-plex-mono": "^5.2.0",
-    "@fontsource/ibm-plex-sans": "^5.2.0",
     "just-bash": "^3.6.1"
   },
   "devDependencies": {
+    "@fontsource/ibm-plex-mono": "^5.2.0",
+    "@fontsource/ibm-plex-sans": "^5.2.0",
     "@types/node": "^24.0.0",
     "typescript": "~5.9.3",
     "vite": "^7.0.0"

@@ -1,9 +1,20 @@
 import { SandboxSession, type SandboxSessionOptions } from '../engine/session.ts'
 import type { MissionEvaluation, Panel } from '../engine/types.ts'
-import { firstGpuSweepMission } from '../missions/first-gpu-sweep.ts'
+import { mountTerminalEditor, type MountedTerminalEditor } from './terminal-editor.ts'
+
+export type SandboxChromeMode = 'standalone' | 'embedded'
 
 export interface MountSandboxOptions extends SandboxSessionOptions {
   readonly title?: string
+  /**
+   * 'standalone' renders the top bar; 'embedded' omits page-level chrome so the
+   * workbench drops cleanly inside a host page such as hkust-asc/hub.
+   */
+  readonly chrome?: SandboxChromeMode
+  /** Starter command chips shown in Playground mode when `mission` is omitted. */
+  readonly playgroundStarters?: readonly string[]
+  /** Fired the first time a guided mission reaches all checkpoints passed. */
+  readonly onComplete?: (evaluation: MissionEvaluation) => void
 }
 
 export interface SandboxWorkbenchHandle {
@@ -11,6 +22,15 @@ export interface SandboxWorkbenchHandle {
   runCommand(command: string): Promise<void>
   dispose(): void
 }
+
+const DEFAULT_PLAYGROUND_STARTERS: readonly string[] = [
+  'sinfo',
+  'lscpu',
+  'module avail',
+  'srun -p gpu-a30 -G 1 --pty /bin/bash',
+  'vim examples/gpu_probe.sbatch',
+  'sbatch examples/gpu_probe.sbatch',
+]
 
 function escapeHtml(text: string): string {
   return text
@@ -39,7 +59,11 @@ export async function mountSandbox(
   root: HTMLElement,
   options: MountSandboxOptions = {},
 ): Promise<SandboxWorkbenchHandle> {
-  const mission = options.mission ?? firstGpuSweepMission
+  const mission = options.mission
+  const chrome: SandboxChromeMode = options.chrome ?? 'standalone'
+  const layout = mission ? 'mission' : 'playground'
+  const starters = mission ? mission.starterCommands : (options.playgroundStarters ?? DEFAULT_PLAYGROUND_STARTERS)
+
   const session = new SandboxSession({
     ...options,
     mission,
@@ -50,27 +74,39 @@ export async function mountSandbox(
   let previewPath: string | null = null
   let historyCursor = session.history.length
   let editorFocused = false
+  let notifiedCompletion = false
+  let mountedTedit: MountedTerminalEditor | null = null
+  let mountedTeditKey = ''
 
-  root.innerHTML = `
-    <div class="sb-shell">
-      <header class="sb-topbar">
-        <div class="sb-brand">
-          <span class="sb-brand-mark" aria-hidden="true"></span>
-          <span class="sb-brand-title">${escapeHtml(options.title ?? 'HPC4 Cluster Sandbox')}</span>
-          <span class="sb-badge">Engine A · just-bash + Slurm/Lmod</span>
-          <span class="sb-badge" data-role="evidence-badge">Simulated cluster · offline</span>
-          <span class="sb-badge" data-role="progress-badge" data-tone="warn">Checkpoints: 0 / ${mission.checkpoints.length}</span>
-        </div>
-        <div class="sb-actions">
-          <button type="button" data-action="reset-machine" title="Clear jobs, modules, and /scratch while keeping your edited job.sh">Reset machine</button>
-          <button type="button" data-action="revert-script" title="Restore job.sh back to the starter template">Revert job.sh</button>
-        </div>
-      </header>
+  const actionsHtml = mission
+    ? `<button type="button" data-action="reset-machine" title="Clear jobs, modules, and /scratch while keeping your edited script">Reset machine</button>
+       <button type="button" data-action="revert-script" title="Restore ${escapeHtml(mission.editableFile.label)} back to the starter template">Revert ${escapeHtml(mission.editableFile.label.split('/').at(-1) ?? 'script')}</button>`
+    : `<button type="button" data-action="reset-machine" title="Clear Slurm queue, loaded modules, and /scratch while keeping your /home files">Reset session</button>
+       <button type="button" data-action="reset-all" title="Restore default /home/cadet files and clear saved playground files">Reset /home files</button>`
 
-      <section class="sb-brief" aria-label="Practice brief">
+  const topbarHtml =
+    chrome === 'standalone'
+      ? `<header class="sb-topbar">
+          <div class="sb-brand">
+            <span class="sb-brand-mark" aria-hidden="true"></span>
+            <span class="sb-brand-title">${escapeHtml(options.title ?? (mission ? 'HPC4 Cluster Sandbox' : 'HPC4 Cluster Playground'))}</span>
+            <span class="sb-badge">Engine A · just-bash + Slurm/Lmod</span>
+            <span class="sb-badge" data-role="evidence-badge">Simulated cluster · offline</span>
+            ${
+              mission
+                ? `<span class="sb-badge" data-role="progress-badge" data-tone="warn">Checkpoints: 0 / ${mission.checkpoints.length}</span>`
+                : `<span class="sb-badge" data-tone="good">Free Play · /home saved locally</span>`
+            }
+          </div>
+          <div class="sb-actions">${actionsHtml}</div>
+        </header>`
+      : ''
+
+  const briefHtml = mission
+    ? `<section class="sb-brief" aria-label="Practice brief">
         <div>
           <p class="sb-eyebrow">${escapeHtml(mission.eyebrow)}</p>
-          <h1 class="sb-title">${escapeHtml(mission.title)}</h1>
+          <h2 class="sb-title">${escapeHtml(mission.title)}</h2>
           <p class="sb-objective">${escapeHtml(mission.objective)}</p>
           <details class="sb-hints">
             <summary>Need a nudge? (${mission.hints.length} progressive hints)</summary>
@@ -80,79 +116,108 @@ export async function mountSandbox(
           </details>
           <div class="sb-complete-banner" data-role="complete-banner" hidden></div>
         </div>
-        <ul class="sb-checkpoints" data-role="checkpoints" aria-label="Mission checkpoints"></ul>
-      </section>
+        <div>
+          ${chrome === 'embedded' ? `<div class="sb-actions" style="margin-bottom:8px;justify-content:flex-end">${actionsHtml}</div>` : ''}
+          <ul class="sb-checkpoints" data-role="checkpoints" aria-label="Mission checkpoints"></ul>
+        </div>
+      </section>`
+    : chrome === 'embedded'
+      ? `<div class="sb-topbar">
+          <div class="sb-brand">
+            <span class="sb-badge">Simulated cluster · offline</span>
+            <span class="sb-badge" data-tone="good">Free Play · /home saved locally</span>
+          </div>
+          <div class="sb-actions">${actionsHtml}</div>
+        </div>`
+      : ''
 
-      <main class="sb-workbench">
-        <section class="sb-pane" aria-label="Batch script editor">
-          <div class="sb-pane-head">
-            <span class="sb-pane-title">${escapeHtml(mission.editableFile.label)}</span>
-            <button type="button" class="sb-btn-primary" data-action="submit-sbatch" title="Save and run sbatch job.sh on login01 (Ctrl/Cmd+Enter)">sbatch job.sh</button>
-          </div>
-          <textarea
-            class="sb-editor"
-            data-role="script-editor"
-            spellcheck="false"
-            aria-label="${escapeHtml(mission.editableFile.label)} editor"
-          ></textarea>
-          <div class="sb-editor-foot">
-            <span data-role="sync-status">Synced with ${escapeHtml(mission.editableFile.path)}</span>
-            <span>Ctrl/Cmd+Enter submits</span>
-          </div>
-        </section>
+  const scriptPaneHtml = mission
+    ? `<section class="sb-pane" aria-label="Batch script editor">
+        <div class="sb-pane-head">
+          <span class="sb-pane-title">${escapeHtml(mission.editableFile.label)}</span>
+          <button type="button" class="sb-btn-primary" data-action="submit-sbatch" title="Save and run sbatch on login01 (Ctrl/Cmd+Enter)">sbatch ${escapeHtml(mission.editableFile.path.split('/').at(-1) ?? 'job.sh')}</button>
+        </div>
+        <textarea
+          class="sb-editor"
+          data-role="script-editor"
+          spellcheck="false"
+          aria-label="${escapeHtml(mission.editableFile.label)} editor"
+        ></textarea>
+        <div class="sb-editor-foot">
+          <span data-role="sync-status">Synced with ${escapeHtml(mission.editableFile.path)}</span>
+          <span>Ctrl/Cmd+Enter submits</span>
+        </div>
+      </section>`
+    : ''
 
-        <section class="sb-pane" aria-label="Interactive login01 shell">
-          <div class="sb-pane-head">
-            <span class="sb-pane-title">SSH Terminal · ${escapeHtml(session.profile.loginHost)}</span>
-            <span class="sb-pane-meta">Real pipes, loops, awk/sed, Tab completion</span>
-          </div>
-          <div class="sb-starters">
-            <span class="sb-starter-label">Try:</span>
-            ${mission.starterCommands
-              .map(cmd => `<button type="button" class="sb-chip" data-starter="${escapeHtml(cmd)}">${escapeHtml(cmd)}</button>`)
-              .join('')}
-          </div>
-          <div class="sb-terminal-wrap">
-            <div class="sb-transcript" data-role="transcript" aria-live="polite">
-              <div class="sb-banner-note">
-                Connected to <strong>${escapeHtml(session.profile.loginHost)}</strong> (${escapeHtml(session.profile.name)}).
-                Shared mounts: <code>/home/cadet</code>, <code>/scratch/cadet</code>, <code>/opt/spack</code>.
-                Type <code>tldr sbatch</code> or <code>module avail</code> to explore.
+  root.innerHTML = `
+    <div class="sb-root">
+      <div class="sb-shell" data-chrome="${chrome}">
+        ${topbarHtml}
+        ${briefHtml}
+        <main class="sb-workbench" data-layout="${layout}">
+          ${scriptPaneHtml}
+
+          <section class="sb-pane" aria-label="Interactive cluster shell">
+            <div class="sb-pane-head">
+              <span class="sb-pane-title" data-role="terminal-title">SSH Terminal · ${escapeHtml(session.host)}</span>
+              <span class="sb-pane-meta" data-role="terminal-meta">srun --pty, vim/nano, pipes &amp; loops</span>
+            </div>
+            <div class="sb-starters">
+              <span class="sb-starter-label">Try:</span>
+              ${starters
+                .map(cmd => `<button type="button" class="sb-chip" data-starter="${escapeHtml(cmd)}">${escapeHtml(cmd)}</button>`)
+                .join('')}
+            </div>
+            <div class="sb-terminal-wrap">
+              <div data-role="tedit-host" hidden style="display:flex;flex:1;flex-direction:column"></div>
+              <div data-role="shell-io" style="display:flex;flex:1;flex-direction:column;min-height:0">
+                <div class="sb-transcript" data-role="transcript" aria-live="polite">
+                  <div class="sb-banner-note">
+                    Connected to <strong>${escapeHtml(session.profile.loginHost)}</strong> (${escapeHtml(session.profile.name)}).
+                    Shared mounts: <code>/home/cadet</code>, <code>/scratch/cadet</code>, <code>/opt/spack</code>.
+                    Try <code>srun -p gpu-a30 -G 1 --pty /bin/bash</code> or <code>vim</code> / <code>nano</code>.
+                  </div>
+                </div>
+                <div class="sb-completion-hint" data-role="completion-hint" hidden></div>
+                <form class="sb-input-row" data-role="cmd-form">
+                  <label class="sb-prompt-label" data-role="prompt-label">${escapeHtml(session.prompt)}</label>
+                  <input
+                    class="sb-cmd-input"
+                    data-role="cmd-input"
+                    type="text"
+                    aria-label="Shell command input"
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck="false"
+                    placeholder="Enter a Bash, Lmod, Slurm, or vim/nano command…"
+                  />
+                </form>
               </div>
             </div>
-            <div class="sb-completion-hint" data-role="completion-hint" hidden></div>
-            <form class="sb-input-row" data-role="cmd-form">
-              <label class="sb-prompt-label" data-role="prompt-label" for="sb-cmd-input">${escapeHtml(session.prompt)}</label>
-              <input
-                id="sb-cmd-input"
-                class="sb-cmd-input"
-                data-role="cmd-input"
-                type="text"
-                autocomplete="off"
-                autocapitalize="off"
-                spellcheck="false"
-                placeholder="Enter a Bash, Lmod, or Slurm command…"
-              />
-            </form>
-          </div>
-        </section>
+          </section>
 
-        <aside class="sb-pane" aria-label="Cluster state inspector">
-          <div class="sb-pane-head">
-            <span class="sb-pane-title">Cluster Inspector</span>
-            <span class="sb-pane-meta">Live state</span>
-          </div>
-          <div class="sb-inspector" data-role="inspector"></div>
-        </aside>
-      </main>
+          <aside class="sb-pane" aria-label="Cluster state inspector">
+            <div class="sb-pane-head">
+              <span class="sb-pane-title">Cluster Inspector</span>
+              <span class="sb-pane-meta">Live state</span>
+            </div>
+            <div class="sb-inspector" data-role="inspector"></div>
+          </aside>
+        </main>
+      </div>
     </div>
   `
 
-  const progressBadge = root.querySelector<HTMLElement>('[data-role="progress-badge"]')!
-  const checkpointsEl = root.querySelector<HTMLElement>('[data-role="checkpoints"]')!
-  const completeBanner = root.querySelector<HTMLElement>('[data-role="complete-banner"]')!
-  const editor = root.querySelector<HTMLTextAreaElement>('[data-role="script-editor"]')!
-  const syncStatus = root.querySelector<HTMLElement>('[data-role="sync-status"]')!
+  const progressBadge = root.querySelector<HTMLElement>('[data-role="progress-badge"]')
+  const checkpointsEl = root.querySelector<HTMLElement>('[data-role="checkpoints"]')
+  const completeBanner = root.querySelector<HTMLElement>('[data-role="complete-banner"]')
+  const editor = root.querySelector<HTMLTextAreaElement>('[data-role="script-editor"]')
+  const syncStatus = root.querySelector<HTMLElement>('[data-role="sync-status"]')
+  const terminalTitle = root.querySelector<HTMLElement>('[data-role="terminal-title"]')!
+  const terminalMeta = root.querySelector<HTMLElement>('[data-role="terminal-meta"]')!
+  const teditHost = root.querySelector<HTMLElement>('[data-role="tedit-host"]')!
+  const shellIo = root.querySelector<HTMLElement>('[data-role="shell-io"]')!
   const transcript = root.querySelector<HTMLElement>('[data-role="transcript"]')!
   const completionHint = root.querySelector<HTMLElement>('[data-role="completion-hint"]')!
   const cmdForm = root.querySelector<HTMLFormElement>('[data-role="cmd-form"]')!
@@ -160,14 +225,18 @@ export async function mountSandbox(
   const cmdInput = root.querySelector<HTMLInputElement>('[data-role="cmd-input"]')!
   const inspector = root.querySelector<HTMLElement>('[data-role="inspector"]')!
 
-  editor.value = (await session.readFile(mission.editableFile.path)) ?? mission.editableFile.initialContent
+  if (mission && editor) {
+    editor.value = (await session.readFile(mission.editableFile.path)) ?? mission.editableFile.initialContent
+  }
 
   function renderCheckpoints(evaluation: MissionEvaluation | null): void {
-    if (!evaluation) return
+    if (!evaluation || !checkpointsEl) return
     const passed = evaluation.checkpoints.filter(c => c.passed).length
     const total = evaluation.checkpoints.length
-    progressBadge.textContent = `Checkpoints: ${passed} / ${total}`
-    progressBadge.dataset.tone = evaluation.completed ? 'good' : passed > 0 ? 'warn' : 'neutral'
+    if (progressBadge) {
+      progressBadge.textContent = `Checkpoints: ${passed} / ${total}`
+      progressBadge.dataset.tone = evaluation.completed ? 'good' : passed > 0 ? 'warn' : 'neutral'
+    }
 
     checkpointsEl.innerHTML = evaluation.checkpoints
       .map(
@@ -183,11 +252,20 @@ export async function mountSandbox(
       )
       .join('')
 
-    if (evaluation.completed) {
-      completeBanner.hidden = false
-      completeBanner.textContent = evaluation.summary
-    } else {
-      completeBanner.hidden = true
+    if (completeBanner) {
+      if (evaluation.completed) {
+        completeBanner.hidden = false
+        completeBanner.textContent = evaluation.summary
+      } else {
+        completeBanner.hidden = true
+      }
+    }
+
+    if (evaluation.completed && !notifiedCompletion) {
+      notifiedCompletion = true
+      options.onComplete?.(evaluation)
+    } else if (!evaluation.completed) {
+      notifiedCompletion = false
     }
   }
 
@@ -241,7 +319,10 @@ export async function mountSandbox(
           <div class="sb-preview">
             <div class="sb-preview-head">
               <span>${escapeHtml(previewPath)}</span>
-              <button type="button" data-action="close-preview">Close</button>
+              <div style="display:flex;gap:4px">
+                <button type="button" data-edit-file="${escapeHtml(previewPath)}">vim</button>
+                <button type="button" data-action="close-preview">Close</button>
+              </div>
             </div>
             <pre>${escapeHtml(content || '(empty file)')}</pre>
           </div>
@@ -269,12 +350,64 @@ export async function mountSandbox(
     `
   }
 
+  function syncTerminalEditorOverlay(): void {
+    const ed = session.editor
+    if (!ed) {
+      if (mountedTedit) {
+        mountedTedit.destroy()
+        mountedTedit = null
+        mountedTeditKey = ''
+      }
+      teditHost.hidden = true
+      shellIo.hidden = false
+      return
+    }
+
+    const key = `${ed.kind}:${ed.path}`
+    teditHost.hidden = false
+    shellIo.hidden = true
+    if (mountedTeditKey !== key) {
+      mountedTedit?.destroy()
+      mountedTeditKey = key
+      mountedTedit = mountTerminalEditor(teditHost, session, ed, summaryLine => {
+        mountedTedit = null
+        mountedTeditKey = ''
+        teditHost.hidden = true
+        shellIo.hidden = false
+        if (summaryLine) {
+          const note = document.createElement('div')
+          note.className = 'sb-banner-note'
+          note.textContent = summaryLine
+          transcript.appendChild(note)
+          transcript.scrollTop = transcript.scrollHeight
+        }
+        cmdInput.focus()
+        void refreshUi()
+      })
+      mountedTedit.focus()
+    }
+  }
+
   let refreshSeq = 0
   async function refreshUi(): Promise<void> {
     const seq = ++refreshSeq
+    const stack = session.shellStack
+    const onCompute = stack.length > 1
     promptLabel.textContent = session.prompt
+    promptLabel.dataset.compute = onCompute ? 'true' : 'false'
 
-    if (!editorFocused) {
+    if (onCompute) {
+      const top = stack.at(-1)!
+      terminalTitle.textContent = `Compute Shell · ${top.host}${top.jobId ? ` (Job ${top.jobId})` : ''}`
+      terminalMeta.textContent = 'Interactive node shell · type "exit" or Ctrl+D to return'
+    } else {
+      terminalTitle.textContent = `SSH Terminal · ${session.host}`
+      terminalMeta.textContent = 'srun --pty, vim/nano, pipes & loops'
+    }
+
+    syncTerminalEditorOverlay()
+
+    if (mission && editor && !editorFocused) {
       const latestScript = await session.readFile(mission.editableFile.path)
       if (seq !== refreshSeq) return
       if (latestScript !== null && editor.value !== latestScript) {
@@ -310,6 +443,7 @@ export async function mountSandbox(
   async function runCommand(command: string): Promise<void> {
     const trimmed = command.trim()
     completionHint.hidden = true
+    if (session.editor) session.closeEditor()
     if (!trimmed) return
     if (trimmed === 'clear') {
       transcript.innerHTML = ''
@@ -322,27 +456,30 @@ export async function mountSandbox(
     await refreshUi()
   }
 
-  editor.addEventListener('focus', () => {
-    editorFocused = true
-  })
-
-  editor.addEventListener('blur', () => {
-    editorFocused = false
-  })
-
-  editor.addEventListener('input', () => {
-    syncStatus.textContent = 'Saving…'
-    void session.writeFile(mission.editableFile.path, editor.value).then(() => {
-      syncStatus.textContent = `Synced with ${mission.editableFile.path}`
+  if (mission && editor && syncStatus) {
+    editor.addEventListener('focus', () => {
+      editorFocused = true
     })
-  })
 
-  editor.addEventListener('keydown', e => {
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-      e.preventDefault()
-      void session.writeFile(mission.editableFile.path, editor.value).then(() => runCommand('sbatch job.sh'))
-    }
-  })
+    editor.addEventListener('blur', () => {
+      editorFocused = false
+    })
+
+    editor.addEventListener('input', () => {
+      syncStatus.textContent = 'Saving…'
+      void session.writeFile(mission.editableFile.path, editor.value).then(() => {
+        syncStatus.textContent = `Synced with ${mission.editableFile.path}`
+      })
+    })
+
+    editor.addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault()
+        const scriptName = mission.editableFile.path.split('/').at(-1) ?? 'job.sh'
+        void session.writeFile(mission.editableFile.path, editor.value).then(() => runCommand(`sbatch ${scriptName}`))
+      }
+    })
+  }
 
   cmdForm.addEventListener('submit', e => {
     e.preventDefault()
@@ -352,6 +489,11 @@ export async function mountSandbox(
   })
 
   cmdInput.addEventListener('keydown', e => {
+    if (e.ctrlKey && e.key.toLowerCase() === 'd' && cmdInput.value === '') {
+      e.preventDefault()
+      void runCommand('exit')
+      return
+    }
     if (e.key === 'ArrowUp') {
       e.preventDefault()
       if (historyCursor > 0) {
@@ -411,7 +553,9 @@ export async function mountSandbox(
   })
 
   root.addEventListener('click', e => {
-    const target = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-action], [data-starter], [data-preview-file]')
+    const target = (e.target as HTMLElement | null)?.closest<HTMLElement>(
+      '[data-action], [data-starter], [data-preview-file], [data-edit-file]',
+    )
     if (!target) return
 
     const starter = target.dataset.starter
@@ -428,19 +572,32 @@ export async function mountSandbox(
       return
     }
 
+    const fileToEdit = target.dataset.editFile
+    if (fileToEdit) {
+      void session.openEditor('vim', fileToEdit)
+      return
+    }
+
     const action = target.dataset.action
     if (action === 'close-preview') {
       previewPath = null
       void refreshUi()
-    } else if (action === 'submit-sbatch') {
-      void session.writeFile(mission.editableFile.path, editor.value).then(() => runCommand('sbatch job.sh'))
+    } else if (action === 'submit-sbatch' && mission && editor) {
+      const scriptName = mission.editableFile.path.split('/').at(-1) ?? 'job.sh'
+      void session.writeFile(mission.editableFile.path, editor.value).then(() => runCommand(`sbatch ${scriptName}`))
     } else if (action === 'reset-machine') {
       previewPath = null
       void session.resetMachine().then(() => {
-        transcript.innerHTML = `<div class="sb-banner-note">Machine state reset (Slurm queue, loaded modules, and /scratch cleared; your edited ${escapeHtml(mission.editableFile.label)} was kept).</div>`
+        transcript.innerHTML = `<div class="sb-banner-note">Session reset (Slurm queue, loaded modules, and /scratch cleared; your files were preserved).</div>`
         return refreshUi()
       })
-    } else if (action === 'revert-script') {
+    } else if (action === 'reset-all') {
+      previewPath = null
+      void session.resetAll().then(() => {
+        transcript.innerHTML = `<div class="sb-banner-note">Playground reset to clean starter files.</div>`
+        return refreshUi()
+      })
+    } else if (action === 'revert-script' && mission && editor && syncStatus) {
       void session.revertEditableFile().then(async () => {
         editor.value = (await session.readFile(mission.editableFile.path)) ?? mission.editableFile.initialContent
         syncStatus.textContent = `Reverted ${mission.editableFile.path} to starter`
@@ -455,6 +612,7 @@ export async function mountSandbox(
     session,
     runCommand,
     dispose() {
+      mountedTedit?.destroy()
       unsubscribe()
       root.innerHTML = ''
     },

@@ -1,0 +1,82 @@
+import type { Command } from 'just-bash/browser';
+import type { ClusterProfile, CommandResult, EditorSessionState, MissionEvaluation, MissionSpec, Panel, ProcessSpec, ShellFrameSummary, SlurmJob } from './types.ts';
+export interface SandboxSessionOptions {
+    readonly profile?: ClusterProfile;
+    readonly mission?: MissionSpec;
+    readonly seedFiles?: Readonly<Record<string, string | {
+        content: string;
+        mode?: number;
+    }>>;
+    readonly initialCwd?: string;
+    readonly customCommands?: readonly Command[];
+    readonly slurmDelaysMs?: {
+        readonly pending?: number;
+        readonly run?: number;
+    };
+    readonly storageKeyPrefix?: string;
+    /** Set true (default) to allow `nano` / `vim` to open an interactive buffer state. */
+    readonly interactiveEditors?: boolean;
+}
+export declare class SandboxSession {
+    readonly profile: ClusterProfile;
+    readonly mission?: MissionSpec;
+    private readonly extraSeedFiles;
+    private readonly explicitInitialCwd?;
+    private readonly interactiveEditors;
+    private fs;
+    private bash;
+    private slurm;
+    private frames;
+    private activeEditorState;
+    private readonly customCommands;
+    private readonly slurmDelaysMs;
+    private readonly storagePrefix;
+    private readonly listeners;
+    readonly history: string[];
+    processes: ProcessSpec[];
+    private readyPromise;
+    private consumeFrameTransitions;
+    constructor(options?: SandboxSessionOptions);
+    ready(): Promise<void>;
+    subscribe(listener: () => void): () => void;
+    private notify;
+    private get topFrame();
+    private formatDisplayPath;
+    private readDraftStorage;
+    private writeDraftStorage;
+    private readPlaygroundStorage;
+    private clearPlaygroundStorage;
+    private persistPlaygroundStorage;
+    private writeSeedMap;
+    private initialize;
+    get cwd(): string;
+    get host(): string;
+    get env(): Readonly<Record<string, string>>;
+    get jobs(): readonly SlurmJob[];
+    get loadedModules(): readonly string[];
+    get editor(): EditorSessionState | null;
+    get shellStack(): readonly ShellFrameSummary[];
+    get prompt(): string;
+    exitInteractiveShell(exitCode?: number): Promise<CommandResult>;
+    openEditor(kind: 'nano' | 'vim', path: string): Promise<EditorSessionState>;
+    saveEditor(content: string): Promise<void>;
+    closeEditor(): void;
+    run(commandLine: string): Promise<CommandResult>;
+    flushJobs(): Promise<void>;
+    resetMachine(): Promise<void>;
+    revertEditableFile(): Promise<void>;
+    resetAll(): Promise<void>;
+    fileExists(path: string): Promise<boolean>;
+    isDirectory(path: string): Promise<boolean>;
+    readFile(path: string): Promise<string | null>;
+    writeFile(path: string, content: string): Promise<void>;
+    listTree(rootPath: string, maxEntries?: number): Promise<readonly {
+        path: string;
+        kind: 'file' | 'dir';
+        sizeBytes?: number;
+    }[]>;
+    complete(line: string, cursor?: number): Promise<readonly string[]>;
+    private inspectionSnapshot;
+    evaluateMission(): Promise<MissionEvaluation | null>;
+    panels(): Promise<readonly Panel[]>;
+}

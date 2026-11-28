@@ -1,32 +1,121 @@
 # `@malsuryc/sandbox`
 
-Zero-backend HPC cluster sandbox (**Engine A**: `just-bash` + simulated **Slurm** + **Lmod** + shared `/home` & `/scratch`) designed for static sites and pluggable integration into `hkust-asc/hub`.
+Zero-backend HPC cluster sandbox (**Engine A**: `just-bash` + simulated **Slurm** + **Lmod** + `/home` & `/scratch` + `srun --pty` + `vim`/`nano`) designed for static sites and zero-config embedding into `hkust-asc/hub`.
 
-## What Engine A provides
+## Package Entrypoints
 
-- **Real Bash AST & POSIX pipelines in pure TypeScript (`just-bash/browser`)**:
-  - Multi-stage pipes (`|`), redirections (`>`, `>>`, `2>`, `2>&1`, `<`), `&&` / `||` / `;`, globs, `for` / `while` / `if`, shell functions, heredocs, `awk`, `sed`, `grep`, `sort`, `uniq`, `cut`, `wc`, `find`, `tar`, `chmod`, and stateful `cwd` / `env` / `$?` across interactive commands.
-  - Zero Wasm JSPI requirement and zero `SharedArrayBuffer` / COOP-COEP header hacks — runs in 100% of browsers and on plain GitHub Pages.
-- **HPC4-modeled cluster userland**:
-  - **Lmod (`module`, `ml`)**: `avail`, `list`, `load`, `unload`, `swap`, `purge`, `show`, `spider` with real Lua modulefiles under `/etc/modulefiles/`, `PATH` / `CUDA_HOME` / `LD_LIBRARY_PATH` rewriting, and version-family auto-replacement (`cuda/12.8` ↔ `cuda/11.8`).
-  - **Slurm (`sinfo`, `sbatch`, `squeue`, `sacct`, `scancel`, `scontrol`, `srun`)**: parses `#SBATCH` headers and CLI overrides, enforces partition/GPU/CPU/RAM limits (`gpu-a30`, `gpu-4090d`, `cpu`), runs batch scripts in a clean compute-node shell (`HOSTNAME=gpu01`, `CUDA_VISIBLE_DEVICES`, `%j` log expansion), and transitions jobs `PD → R → CD / F`.
-  - **Login vs. compute boundary**: `nvidia-smi` and `vec_bench` refuse to run on `login01` (0 GPUs) and succeed inside `sbatch` / `srun` GPU allocations.
-- **Two integration surfaces for `hkust-asc/hub`**:
-  - `CompatShell` (`src/engine/compat-shell.ts`): drop-in adapter matching `hkust-asc/hub`'s legacy `Shell` shape (`run()`, `cwd`, `env`, `prompt`, `pathDirectories`, `processes`).
-  - `mountSandbox(el, options)` (`src/ui/workbench.ts`): 3-pane practice workbench (synced `job.sh` editor + `login01` terminal + `didact`-style live `Panel[]` inspector with **Reset machine** vs. **Revert code**).
+| Import specifier | Purpose | DOM / CSS? |
+| --- | --- | --- |
+| `@malsuryc/sandbox` | Headless core: `SandboxSession`, `CompatShell`, `hpc4Profile`, and TypeScript contracts (`ClusterProfile`, `MissionSpec`, `Panel`, etc.) | None (runs in Node & browser) |
+| `@malsuryc/sandbox/ui` | Embeddable UI widget: `mountSandbox(el, options)` (Guided Practice 3-pane or Free Playground 2-pane, plus in-terminal `vim`/`nano` modal buffers) | Browser DOM only |
+| `@malsuryc/sandbox/ui/styles.css` | Strictly `.sb-root`-scoped stylesheet (zero `:root`/`body`/global leaks; customizable via `--sb-*` CSS variables; zero bundled fonts) | Scoped CSS |
+| `@malsuryc/sandbox/missions` | Demo reference mission (`firstGpuSweepMission`) | None |
 
-## Quickstart
+---
+
+## Embedding in Another Repo (e.g. `hkust-asc/hub`)
+
+### 1. Install (local path or GitHub repo)
+
+```sh
+# Local sibling checkout during development:
+npm install file:../sandbox
+
+# Or directly from GitHub:
+npm install github:malsuryc/sandbox
+```
+
+`prepare` builds `dist-lib/` automatically with `node:zlib` pre-shimmed — **no `vite.config.ts` aliases or `tsconfig.json` changes are required in the host repo**.
+
+### 2. Option A — Mount the Free Playground or a Guided Mission UI (lazy-loaded)
+
+```ts
+import '@malsuryc/sandbox/ui/styles.css'
+import { mountSandbox } from '@malsuryc/sandbox/ui'
+
+// Free Play mode (2-pane Terminal + Live Cluster Inspector; /home/cadet saved in localStorage):
+const handle = await mountSandbox(container, {
+  chrome: 'embedded', // omits standalone topbar so it fits inside Hub's layout
+  storageKeyPrefix: 'hub-sandbox',
+})
+
+// Or Guided Practice mode (3-pane Script Editor + Terminal + Inspector + live checkpoints):
+const missionHandle = await mountSandbox(container, {
+  chrome: 'embedded',
+  mission: myCustomMission,
+  onComplete(evaluation) {
+    console.log('Completed!', evaluation.summary)
+  },
+})
+```
+
+### 3. Option B — Author a Custom `MissionSpec` in the Host Repo
+
+```ts
+import type { MissionSpec } from '@malsuryc/sandbox'
+
+export const logDetectiveMission: MissionSpec = {
+  id: 'log-detective',
+  eyebrow: 'Week 01 · Stage 1',
+  title: 'Verify the Speedup Claim',
+  summary: 'Inspect cache hierarchy with lscpu and audit three benchmark run logs.',
+  objective: 'Copy only the numerically verified log to ~/bench/submission.log.',
+  initialCwd: '/home/cadet/bench',
+  editableFile: {
+    path: '/home/cadet/bench/notes.sh',
+    label: '~/bench/notes.sh',
+    initialContent: '#!/bin/bash\n# Optional scratch script\nlscpu\n',
+  },
+  seedFiles: {
+    '/home/cadet/bench/ijk_baseline.log': 'time_s: 0.028\nmax_rel_error: 9.4e-16 [PASS]\n',
+    '/home/cadet/bench/ikj_reordered.log': 'time_s: 0.0041\nmax_rel_error: 1.1e-15 [PASS]\n',
+    '/home/cadet/bench/fast_unverified.log': 'time_s: 0.0039\nmax_rel_error: 4.2e-01 [FAIL]\n',
+  },
+  starterCommands: ['lscpu', 'ls -l', 'grep max_rel_error *.log'],
+  hints: ['Compare `max_rel_error` across all three `.log` files with `grep`.'],
+  checkpoints: [
+    { id: 'hw', label: 'Inspect cache topology', detail: 'Run `lscpu` to check L1d/L2/L3 sizes.' },
+    { id: 'submit', label: 'Stage verified log', detail: 'Copy `ikj_reordered.log` to `submission.log`.' },
+  ],
+  async evaluate(state) {
+    const sawHw = state.commandHistory.some(c => /\blscpu\b/.test(c))
+    const sub = await state.readFile('/home/cadet/bench/submission.log')
+    const okSub = Boolean(sub?.includes('1.1e-15 [PASS]'))
+    const checkpoints = [
+      { ...this.checkpoints[0]!, passed: sawHw },
+      { ...this.checkpoints[1]!, passed: okSub },
+    ]
+    return {
+      completed: sawHw && okSub,
+      checkpoints,
+      summary: sawHw && okSub ? 'Verified log staged!' : 'Keep investigating.',
+    }
+  },
+}
+```
+
+### 4. Option C — Headless `SandboxSession` or Legacy `CompatShell`
+
+```ts
+import { SandboxSession, CompatShell } from '@malsuryc/sandbox'
+
+const session = new SandboxSession({ interactiveEditors: false })
+await session.run('srun --partition=gpu-a30 --gpus-per-node=1 --pty /bin/bash')
+console.log(session.prompt) // "cadet@gpu01:~$ "
+const smi = await session.run('nvidia-smi -L')
+await session.run('exit')   // returns to "cadet@login01:~$ "
+
+// Or drop-in CompatShell matching hkust-asc/hub's legacy Shell shape:
+const shell = new CompatShell()
+const { stdout, stderr, code } = await shell.run('seq 1 5 | awk "{s+=\$1} END {print s}"')
+```
+
+---
+
+## Standalone Development
 
 ```sh
 npm install
-npm run dev      # interactive workbench in browser
-npm run check    # node --test suite + tsc + vite production build
+npm run dev      # standalone demo (#practice and #playground)
+npm run check    # unit tests + dist-lib package build + standalone Vite build
 ```
-
-## Included Practice POC
-
-**`first-gpu-sweep` — First GPU Batch Sweep on HPC4 (`login01` → `gpu-a30`)**:
-1. Inspect partitions and toolkits (`sinfo`, `module avail`, `nvidia-smi`).
-2. Prepare `/scratch/cadet/results` for job logs and benchmark CSV output.
-3. Fix `~/week2-first-job/job.sh` (`--gpus-per-node=1`, `--output=/scratch/cadet/results/slurm-%j.out`, `module load cuda/12.8` inside the batch script, and a `for` loop over `1024 4096 16384`).
-4. Submit with `sbatch job.sh` and verify `/scratch/cadet/results/sweep.csv`.

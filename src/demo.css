@@ -1,0 +1,38 @@
+body {
+  margin: 0;
+  min-width: 320px;
+  background: #f5f6f7;
+  font-family: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+}
+
+.demo-switcher {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 20px;
+  background: #1b222a;
+  color: #dbe3ec;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.demo-switcher-tabs {
+  display: flex;
+  gap: 6px;
+}
+
+.demo-switcher a {
+  color: #a9b7c6;
+  text-decoration: none;
+  padding: 4px 10px;
+  border: 1px solid #32404f;
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-size: 11.5px;
+}
+
+.demo-switcher a[aria-current='page'] {
+  background: #5375bd;
+  border-color: #5375bd;
+  color: #fff;
+}

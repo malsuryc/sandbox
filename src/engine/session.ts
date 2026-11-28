@@ -7,26 +7,73 @@ import { createSystemCommands } from './system-commands.ts'
 import type {
   ClusterProfile,
   CommandResult,
+  EditorSessionState,
   MissionEvaluation,
   MissionSpec,
   Panel,
   ProcessSpec,
   SandboxInspection,
+  ShellFrameSummary,
   SlurmJob,
 } from './types.ts'
 
 export interface SandboxSessionOptions {
   readonly profile?: ClusterProfile
   readonly mission?: MissionSpec
+  readonly seedFiles?: Readonly<Record<string, string | { content: string; mode?: number }>>
+  readonly initialCwd?: string
   readonly customCommands?: readonly Command[]
   readonly slurmDelaysMs?: { readonly pending?: number; readonly run?: number }
   readonly storageKeyPrefix?: string
+  /** Set true (default) to allow `nano` / `vim` to open an interactive buffer state. */
+  readonly interactiveEditors?: boolean
+}
+
+interface InternalShellFrame {
+  cwd: string
+  env: Record<string, string>
+  lastExitCode: number
+  jobId?: number
+  origin: 'login' | 'srun' | 'ssh'
+  partition?: string
+  gpusPerNode?: number
 }
 
 const SHELL_PRELUDE = 'source /etc/profile.d/lmod.sh; (exit ${__HPC_PREV_EXIT:-0})'
+const MAX_PLAYGROUND_PERSIST_BYTES = 180_000
 
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+const PLAYGROUND_DEFAULT_FILES: Readonly<Record<string, string>> = {
+  '/home/cadet/README.txt': [
+    'HPC4 Cluster Playground (Simulated · Offline)',
+    '=============================================',
+    '',
+    'You are on login01. Try exploring the simulated cluster:',
+    '  sinfo                                  # View partitions (gpu-a30, gpu-4090d, cpu)',
+    '  lscpu                                  # Check sockets, NUMA nodes, and L1d/L2/L3 caches',
+    '  module avail                           # Inspect pre-installed Spack modules',
+    '  sbatch examples/gpu_probe.sbatch       # Submit a batch job to gpu-a30',
+    '  srun -p gpu-a30 -G 1 --pty /bin/bash   # Open an interactive shell on gpu01!',
+    '  vim examples/gpu_probe.sbatch          # Edit any file with vim or nano',
+    '',
+  ].join('\n'),
+  '/home/cadet/examples/gpu_probe.sbatch': [
+    '#!/bin/bash',
+    '#SBATCH --job-name=gpu-probe',
+    '#SBATCH --partition=gpu-a30',
+    '#SBATCH --gpus-per-node=1',
+    '#SBATCH --cpus-per-task=4',
+    '#SBATCH --output=/scratch/cadet/probe-%j.out',
+    '',
+    'module load cuda/12.8',
+    'echo "Running on $(hostname) with GPUs: $CUDA_VISIBLE_DEVICES"',
+    'nvidia-smi -L',
+    'vec_bench --n 4096',
+    '',
+  ].join('\n'),
 }
 
 const COMMON_COMPLETION_COMMANDS = [
@@ -39,6 +86,10 @@ const COMMON_COMPLETION_COMMANDS = [
   'scancel',
   'scontrol',
   'srun',
+  'ssh',
+  'nano',
+  'vim',
+  'vi',
   'nvidia-smi',
   'lscpu',
   'free',
@@ -58,6 +109,7 @@ const COMMON_COMPLETION_COMMANDS = [
   'wc',
   'cut',
   'column',
+  'diff',
   'mkdir',
   'cp',
   'mv',
@@ -72,18 +124,21 @@ const COMMON_COMPLETION_COMMANDS = [
   'bash',
   'ps',
   'kill',
+  'exit',
   'clear',
 ]
 
 export class SandboxSession {
   readonly profile: ClusterProfile
   readonly mission?: MissionSpec
+  private readonly extraSeedFiles: Readonly<Record<string, string | { content: string; mode?: number }>>
+  private readonly explicitInitialCwd?: string
+  private readonly interactiveEditors: boolean
   private fs!: InMemoryFs
   private bash!: Bash
   private slurm!: SlurmScheduler
-  private currentCwd!: string
-  private currentEnv!: Record<string, string>
-  private lastExitCode = 0
+  private frames: InternalShellFrame[] = []
+  private activeEditorState: EditorSessionState | null = null
   private readonly customCommands: readonly Command[]
   private readonly slurmDelaysMs: { readonly pending?: number; readonly run?: number }
   private readonly storagePrefix: string | null
@@ -91,13 +146,20 @@ export class SandboxSession {
   readonly history: string[] = []
   processes: ProcessSpec[] = []
   private readyPromise: Promise<void>
+  private consumeFrameTransitions!: () => {
+    pushed: InternalShellFrame | null
+    cancelled: number[]
+  }
 
   constructor(options: SandboxSessionOptions = {}) {
     this.profile = options.profile ?? hpc4Profile
     this.mission = options.mission
+    this.extraSeedFiles = options.seedFiles ?? {}
+    this.explicitInitialCwd = options.initialCwd
     this.customCommands = options.customCommands ?? []
     this.slurmDelaysMs = options.slurmDelaysMs ?? {}
     this.storagePrefix = options.storageKeyPrefix ?? null
+    this.interactiveEditors = options.interactiveEditors ?? true
     this.readyPromise = this.initialize(true)
   }
 
@@ -114,6 +176,17 @@ export class SandboxSession {
 
   private notify(): void {
     for (const listener of this.listeners) listener()
+  }
+
+  private get topFrame(): InternalShellFrame {
+    return this.frames[this.frames.length - 1]!
+  }
+
+  private formatDisplayPath(fullPath: string): string {
+    const home = this.topFrame.env.HOME || this.profile.homeDir
+    if (fullPath === home) return '~'
+    if (fullPath.startsWith(`${home}/`)) return `~${fullPath.slice(home.length)}`
+    return fullPath
   }
 
   private readDraftStorage(): string | null {
@@ -135,15 +208,76 @@ export class SandboxSession {
         localStorage.setItem(key, content)
       }
     } catch {
-      // Best-effort storage (never fail in private mode or sandboxes)
+      // Best-effort storage
     }
   }
 
-  private async initialize(restoreSavedDraft: boolean): Promise<void> {
+  private readPlaygroundStorage(): Record<string, string> | null {
+    if (!this.storagePrefix || this.mission || typeof localStorage === 'undefined') return null
+    try {
+      const raw = localStorage.getItem(`${this.storagePrefix}:playground-files`)
+      if (!raw) return null
+      const parsed: unknown = JSON.parse(raw)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+      const out: Record<string, string> = {}
+      for (const [k, v] of Object.entries(parsed)) {
+        if (k.startsWith(`${this.profile.homeDir}/`) && typeof v === 'string') {
+          out[k] = v
+        }
+      }
+      return out
+    } catch {
+      return null
+    }
+  }
+
+  private clearPlaygroundStorage(): void {
+    if (!this.storagePrefix || typeof localStorage === 'undefined') return
+    try {
+      localStorage.removeItem(`${this.storagePrefix}:playground-files`)
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  private async persistPlaygroundStorage(): Promise<void> {
+    if (!this.storagePrefix || this.mission || typeof localStorage === 'undefined') return
+    try {
+      const entries = await this.listTree(this.profile.homeDir, 64)
+      const snapshot: Record<string, string> = {}
+      let totalBytes = 0
+      for (const entry of entries) {
+        if (entry.kind !== 'file') continue
+        const text = await this.fs.readFile(entry.path)
+        totalBytes += text.length
+        if (totalBytes > MAX_PLAYGROUND_PERSIST_BYTES) break
+        snapshot[entry.path] = text
+      }
+      localStorage.setItem(`${this.storagePrefix}:playground-files`, JSON.stringify(snapshot))
+    } catch {
+      // Best-effort storage
+    }
+  }
+
+  private async writeSeedMap(
+    seeds: Readonly<Record<string, string | { content: string; mode?: number }>>,
+  ): Promise<void> {
+    for (const [path, spec] of Object.entries(seeds)) {
+      const idx = path.lastIndexOf('/')
+      if (idx > 0) await this.fs.mkdir(path.slice(0, idx), { recursive: true })
+      const content = typeof spec === 'string' ? spec : spec.content
+      await this.fs.writeFile(path, content)
+      if (typeof spec === 'object' && spec.mode !== undefined) {
+        await this.fs.chmod(path, spec.mode)
+      }
+    }
+  }
+
+  private async initialize(restoreSavedState: boolean): Promise<void> {
     this.slurm?.reset()
+    this.activeEditorState = null
     this.fs = new InMemoryFs()
     this.processes = (this.profile.initialProcesses ?? []).map(p => ({ ...p }))
-    this.lastExitCode = 0
 
     await this.fs.mkdir(this.profile.homeDir, { recursive: true })
     await this.fs.mkdir(this.profile.scratchDir, { recursive: true })
@@ -161,22 +295,24 @@ export class SandboxSession {
     )
 
     if (this.mission) {
-      for (const [path, spec] of Object.entries(this.mission.seedFiles)) {
-        const idx = path.lastIndexOf('/')
-        if (idx > 0) await this.fs.mkdir(path.slice(0, idx), { recursive: true })
-        const content = typeof spec === 'string' ? spec : spec.content
-        await this.fs.writeFile(path, content)
-        if (typeof spec === 'object' && spec.mode !== undefined) {
-          await this.fs.chmod(path, spec.mode)
-        }
-      }
-
+      await this.writeSeedMap(this.mission.seedFiles)
+      await this.writeSeedMap(this.extraSeedFiles)
       const editPath = this.mission.editableFile.path
       const editDir = editPath.slice(0, editPath.lastIndexOf('/'))
       if (editDir) await this.fs.mkdir(editDir, { recursive: true })
-      const savedDraft = restoreSavedDraft ? this.readDraftStorage() : null
+      const savedDraft = restoreSavedState ? this.readDraftStorage() : null
       await this.fs.writeFile(editPath, savedDraft ?? this.mission.editableFile.initialContent)
+    } else {
+      await this.writeSeedMap(PLAYGROUND_DEFAULT_FILES)
+      await this.writeSeedMap(this.extraSeedFiles)
+      if (restoreSavedState) {
+        const savedPlayground = this.readPlaygroundStorage()
+        if (savedPlayground) await this.writeSeedMap(savedPlayground)
+      }
     }
+
+    let pendingFramePush: InternalShellFrame | null = null
+    const cancelledJobIds = new Set<number>()
 
     this.slurm = new SlurmScheduler({
       profile: this.profile,
@@ -195,6 +331,23 @@ export class SandboxSession {
           rawScript: true,
         })
       },
+      onEnterInteractiveShell: ({ job, cwd, env }) => {
+        pendingFramePush = {
+          cwd,
+          env,
+          lastExitCode: 0,
+          jobId: job.id,
+          origin: 'srun',
+          partition: job.partition,
+          gpusPerNode: job.gpusPerNode,
+        }
+      },
+      onCancelInteractiveJob: jobId => {
+        cancelledJobIds.add(jobId)
+        if (this.frames.some(f => f.jobId === jobId)) {
+          this.frames = this.frames.filter((f, idx) => idx === 0 || f.jobId !== jobId)
+        }
+      },
       onStateChange: () => {
         this.notify()
       },
@@ -203,13 +356,126 @@ export class SandboxSession {
     const lmodCmd = createLmodCommand(this.profile)
     const sysCmds = createSystemCommands(this.profile, {
       processes: this.processes,
+      onOpenEditor: async (kind, rawPath, cwd) => {
+        if (!this.interactiveEditors) {
+          return { ok: false, message: 'interactive editors are disabled in this session' }
+        }
+        const expanded = rawPath.replace(/^~(?=\/|$)/, this.profile.homeDir)
+        const resolved = this.fs.resolvePath(cwd, expanded)
+        const slashIdx = resolved.lastIndexOf('/')
+        const parentDir = slashIdx <= 0 ? '/' : resolved.slice(0, slashIdx)
+        if (!(await this.fs.exists(parentDir))) {
+          return { ok: false, message: `cannot open "${rawPath}": parent directory "${parentDir}" does not exist` }
+        }
+        if (await this.fs.exists(resolved)) {
+          const st = await this.fs.stat(resolved)
+          if (st.isDirectory) {
+            return { ok: false, message: `"${rawPath}" is a directory` }
+          }
+          const content = await this.fs.readFile(resolved)
+          this.activeEditorState = {
+            kind,
+            path: resolved,
+            displayPath: this.formatDisplayPath(resolved),
+            initialContent: content,
+            isNewFile: false,
+          }
+        } else {
+          this.activeEditorState = {
+            kind,
+            path: resolved,
+            displayPath: this.formatDisplayPath(resolved),
+            initialContent: '',
+            isNewFile: true,
+          }
+        }
+        return { ok: true }
+      },
+      onAttachSshNode: async (targetHost, cwd, callerEnv) => {
+        const node = this.profile.nodes.find(n => n.name === targetHost)
+        if (!node) {
+          return {
+            ok: false,
+            exitCode: 255,
+            message: `ssh: Could not resolve hostname ${targetHost}: Name or service not known`,
+          }
+        }
+        const currentHost = callerEnv.get('HOSTNAME') || this.profile.loginHost
+        if (targetHost === currentHost) {
+          return { ok: true, message: `Already connected to ${targetHost}.` }
+        }
+        if (node.role === 'login') {
+          const nextEnv: Record<string, string> = {
+            HOME: this.profile.homeDir,
+            USER: this.profile.user,
+            LOGNAME: this.profile.user,
+            SHELL: '/bin/bash',
+            TERM: 'xterm-256color',
+            HOSTNAME: node.name,
+            SCRATCH: this.profile.scratchDir,
+            PATH: BASE_SYSTEM_PATH,
+            PWD: cwd,
+          }
+          pendingFramePush = {
+            cwd,
+            env: nextEnv,
+            lastExitCode: 0,
+            origin: 'ssh',
+          }
+          return { ok: true, message: `Connected to ${node.name}. Type "exit" to return.` }
+        }
+
+        const activeJob = this.slurm.jobs.find(j => j.state === 'R' && j.nodelist === targetHost)
+        if (!activeJob) {
+          return {
+            ok: false,
+            exitCode: 255,
+            message: [
+              `Access denied by pam_slurm_adopt: user ${this.profile.user} has no active jobs on node ${targetHost}.`,
+              `Hint: Allocate resources first with "srun --partition=${node.partition ?? 'gpu-a30'} --gpus-per-node=${node.gpu ? 1 : 0} --pty /bin/bash" or "sbatch".`,
+            ].join('\n'),
+          }
+        }
+
+        const visibleGpus = Array.from({ length: activeJob.gpusPerNode }, (_, idx) => String(idx)).join(',')
+        const nextEnv: Record<string, string> = {
+          HOME: this.profile.homeDir,
+          USER: this.profile.user,
+          LOGNAME: this.profile.user,
+          SHELL: '/bin/bash',
+          TERM: 'xterm-256color',
+          HOSTNAME: targetHost,
+          SCRATCH: this.profile.scratchDir,
+          PATH: BASE_SYSTEM_PATH,
+          PWD: cwd,
+          SLURM_JOB_ID: String(activeJob.id),
+          SLURM_JOBID: String(activeJob.id),
+          SLURM_JOB_PARTITION: activeJob.partition,
+          SLURM_JOB_NODELIST: targetHost,
+          SLURM_GPUS_ON_NODE: String(activeJob.gpusPerNode),
+          CUDA_VISIBLE_DEVICES: visibleGpus,
+        }
+        pendingFramePush = {
+          cwd,
+          env: nextEnv,
+          lastExitCode: 0,
+          jobId: activeJob.id,
+          origin: 'ssh',
+          partition: activeJob.partition,
+          gpusPerNode: activeJob.gpusPerNode,
+        }
+        return {
+          ok: true,
+          message: `Attached to ${targetHost} via Slurm job ${activeJob.id} (pam_slurm_adopt). Type "exit" to detach.`,
+        }
+      },
     })
     const slurmCmds = this.slurm.createCommands()
 
-    this.currentCwd = this.mission?.initialCwd ?? this.profile.homeDir
-    await this.fs.mkdir(this.currentCwd, { recursive: true })
+    const startCwd = this.explicitInitialCwd ?? this.mission?.initialCwd ?? this.profile.homeDir
+    await this.fs.mkdir(startCwd, { recursive: true })
 
-    this.currentEnv = {
+    const baseEnv: Record<string, string> = {
       HOME: this.profile.homeDir,
       USER: this.profile.user,
       LOGNAME: this.profile.user,
@@ -218,23 +484,44 @@ export class SandboxSession {
       HOSTNAME: this.profile.loginHost,
       SCRATCH: this.profile.scratchDir,
       PATH: BASE_SYSTEM_PATH,
-      PWD: this.currentCwd,
+      PWD: startCwd,
+    }
+
+    this.frames = [
+      {
+        cwd: startCwd,
+        env: baseEnv,
+        lastExitCode: 0,
+        origin: 'login',
+      },
+    ]
+
+    this.consumeFrameTransitions = () => {
+      const pushed = pendingFramePush
+      pendingFramePush = null
+      const cancelled = [...cancelledJobIds]
+      cancelledJobIds.clear()
+      return { pushed, cancelled }
     }
 
     this.bash = new Bash({
       fs: this.fs,
-      cwd: this.currentCwd,
-      env: this.currentEnv,
+      cwd: startCwd,
+      env: baseEnv,
       customCommands: [lmodCmd, ...sysCmds, ...slurmCmds, ...this.customCommands],
     })
   }
 
   get cwd(): string {
-    return this.currentCwd
+    return this.topFrame.cwd
+  }
+
+  get host(): string {
+    return this.topFrame.env.HOSTNAME || this.profile.loginHost
   }
 
   get env(): Readonly<Record<string, string>> {
-    return this.currentEnv
+    return this.topFrame.env
   }
 
   get jobs(): readonly SlurmJob[] {
@@ -242,17 +529,103 @@ export class SandboxSession {
   }
 
   get loadedModules(): readonly string[] {
-    return parseLoadedModules(this.currentEnv)
+    return parseLoadedModules(this.topFrame.env)
+  }
+
+  get editor(): EditorSessionState | null {
+    return this.activeEditorState
+  }
+
+  get shellStack(): readonly ShellFrameSummary[] {
+    return this.frames.map((f, depth) => ({
+      depth,
+      host: f.env.HOSTNAME || this.profile.loginHost,
+      cwd: f.cwd,
+      jobId: f.jobId,
+      partition: f.partition,
+      gpusPerNode: f.gpusPerNode,
+    }))
   }
 
   get prompt(): string {
-    const home = this.currentEnv.HOME || this.profile.homeDir
-    let displayPath = this.currentCwd
-    if (displayPath === home) displayPath = '~'
-    else if (displayPath.startsWith(`${home}/`)) displayPath = `~${displayPath.slice(home.length)}`
-    const host = this.currentEnv.HOSTNAME || this.profile.loginHost
-    const user = this.currentEnv.USER || this.profile.user
+    const displayPath = this.formatDisplayPath(this.topFrame.cwd)
+    const host = this.host
+    const user = this.topFrame.env.USER || this.profile.user
     return `${user}@${host}:${displayPath}$ `
+  }
+
+  async exitInteractiveShell(exitCode = 0): Promise<CommandResult> {
+    await this.ready()
+    if (this.frames.length <= 1) {
+      return {
+        command: 'exit',
+        stdout: '',
+        stderr: `logout: primary ${this.profile.loginHost} session stays open (use Reset to start fresh).\n`,
+        exitCode: 0,
+        cwd: this.cwd,
+        host: this.host,
+        env: { ...this.env },
+      }
+    }
+    const popped = this.frames.pop()!
+    let msg = 'exit\n'
+    if (popped.origin === 'srun' && popped.jobId !== undefined) {
+      const stillReferenced = this.frames.some(f => f.jobId === popped.jobId)
+      if (!stillReferenced) {
+        this.slurm.finishInteractiveJob(popped.jobId, exitCode)
+        msg += `srun: Relinquishing job allocation ${popped.jobId}\n`
+      }
+    } else if (popped.origin === 'ssh') {
+      msg += `Connection to ${popped.env.HOSTNAME || 'remote'} closed.\n`
+    }
+    this.topFrame.lastExitCode = exitCode
+    this.notify()
+    return {
+      command: 'exit',
+      stdout: msg,
+      stderr: '',
+      exitCode,
+      cwd: this.cwd,
+      host: this.host,
+      env: { ...this.env },
+    }
+  }
+
+  async openEditor(kind: 'nano' | 'vim', path: string): Promise<EditorSessionState> {
+    await this.ready()
+    const expanded = path.replace(/^~(?=\/|$)/, this.profile.homeDir)
+    const resolved = this.fs.resolvePath(this.cwd, expanded)
+    const exists = await this.fs.exists(resolved)
+    const initialContent = exists ? await this.fs.readFile(resolved) : ''
+    const state: EditorSessionState = {
+      kind,
+      path: resolved,
+      displayPath: this.formatDisplayPath(resolved),
+      initialContent,
+      isNewFile: !exists,
+    }
+    this.activeEditorState = state
+    this.notify()
+    return state
+  }
+
+  async saveEditor(content: string): Promise<void> {
+    await this.ready()
+    if (!this.activeEditorState) return
+    const targetPath = this.activeEditorState.path
+    await this.writeFile(targetPath, content)
+    this.activeEditorState = {
+      ...this.activeEditorState,
+      initialContent: content,
+      isNewFile: false,
+    }
+    this.notify()
+  }
+
+  closeEditor(): void {
+    if (!this.activeEditorState) return
+    this.activeEditorState = null
+    this.notify()
   }
 
   async run(commandLine: string): Promise<CommandResult> {
@@ -263,24 +636,35 @@ export class SandboxSession {
         command: commandLine,
         stdout: '',
         stderr: '',
-        exitCode: this.lastExitCode,
-        cwd: this.currentCwd,
-        env: { ...this.currentEnv },
+        exitCode: this.topFrame.lastExitCode,
+        cwd: this.cwd,
+        host: this.host,
+        env: { ...this.env },
       }
     }
 
     this.history.push(trimmed)
 
+    const exitMatch = /^(?:exit|logout)(?:\s+(\d+))?$/.exec(trimmed)
+    if (exitMatch) {
+      const code = exitMatch[1] ? Number.parseInt(exitMatch[1], 10) : 0
+      return this.exitInteractiveShell(code)
+    }
+
+    const callerFrame = this.topFrame
+    const callerHost = callerFrame.env.HOSTNAME || this.profile.loginHost
+    const editorBefore = this.activeEditorState
+
     const envForTurn: Record<string, string> = {
-      ...this.currentEnv,
-      PWD: this.currentCwd,
-      __HPC_PREV_EXIT: String(this.lastExitCode),
+      ...callerFrame.env,
+      PWD: callerFrame.cwd,
+      __HPC_PREV_EXIT: String(callerFrame.lastExitCode),
       BASH_HISTORY: JSON.stringify(this.history),
     }
 
     const wrapped = `${SHELL_PRELUDE}\n${commandLine}`
     const result = await this.bash.exec(wrapped, {
-      cwd: this.currentCwd,
+      cwd: callerFrame.cwd,
       env: envForTurn,
       replaceEnv: true,
       rawScript: true,
@@ -291,28 +675,45 @@ export class SandboxSession {
       if (k === '?' || k === '__HPC_PREV_EXIT' || k === 'BASH_HISTORY') continue
       nextEnv[k] = v
     }
-    if (!nextEnv.HOSTNAME) nextEnv.HOSTNAME = this.profile.loginHost
+    if (!nextEnv.HOSTNAME) nextEnv.HOSTNAME = callerHost
     if (!nextEnv.HOME) nextEnv.HOME = this.profile.homeDir
     if (!nextEnv.USER) nextEnv.USER = this.profile.user
     if (!nextEnv.PATH) nextEnv.PATH = BASE_SYSTEM_PATH
 
-    this.currentCwd = nextEnv.PWD || this.currentCwd
-    this.currentEnv = nextEnv
-    this.lastExitCode = result.exitCode
+    callerFrame.cwd = nextEnv.PWD || callerFrame.cwd
+    callerFrame.env = nextEnv
+    callerFrame.lastExitCode = result.exitCode
+
+    const { pushed, cancelled } = this.consumeFrameTransitions()
+    if (pushed) {
+      this.frames.push(pushed)
+    }
+
+    let extraNotice = ''
+    if (callerFrame.jobId !== undefined && cancelled.includes(callerFrame.jobId)) {
+      extraNotice = `srun: Job step aborted: allocation ${callerFrame.jobId} cancelled.\n`
+    }
 
     if (this.mission) {
       const currentDraft = await this.readFile(this.mission.editableFile.path)
       if (currentDraft !== null) this.writeDraftStorage(currentDraft)
+    } else {
+      await this.persistPlaygroundStorage()
     }
+
+    const openedEditor =
+      this.activeEditorState && this.activeEditorState !== editorBefore ? this.activeEditorState : undefined
 
     this.notify()
     return {
       command: commandLine,
       stdout: result.stdout,
-      stderr: result.stderr,
+      stderr: `${result.stderr}${extraNotice}`,
       exitCode: result.exitCode,
-      cwd: this.currentCwd,
-      env: { ...this.currentEnv },
+      cwd: this.cwd,
+      host: this.host,
+      env: { ...this.env },
+      openedEditor,
     }
   }
 
@@ -321,12 +722,11 @@ export class SandboxSession {
     await this.slurm.flushJobs()
   }
 
-  /** Reset machine state (jobs, modules, temporary files) while keeping edited script text, like didact's Reset machine. */
   async resetMachine(): Promise<void> {
     await this.ready()
     const preservedScript = this.mission ? await this.readFile(this.mission.editableFile.path) : null
     this.history.length = 0
-    this.readyPromise = this.initialize(false)
+    this.readyPromise = this.initialize(!this.mission)
     await this.readyPromise
     if (this.mission && preservedScript !== null) {
       await this.writeFile(this.mission.editableFile.path, preservedScript)
@@ -334,7 +734,6 @@ export class SandboxSession {
     this.notify()
   }
 
-  /** Revert the mission's editable script back to its starter template without wiping shell history, like didact's Revert code. */
   async revertEditableFile(): Promise<void> {
     await this.ready()
     if (!this.mission) return
@@ -343,10 +742,10 @@ export class SandboxSession {
     this.notify()
   }
 
-  /** Full reset of both sandbox state and saved starter script. */
   async resetAll(): Promise<void> {
     await this.ready()
     if (this.mission) this.writeDraftStorage(this.mission.editableFile.initialContent)
+    this.clearPlaygroundStorage()
     this.history.length = 0
     this.readyPromise = this.initialize(false)
     await this.readyPromise
@@ -355,13 +754,13 @@ export class SandboxSession {
 
   async fileExists(path: string): Promise<boolean> {
     await this.ready()
-    const resolved = this.fs.resolvePath(this.currentCwd, path)
+    const resolved = this.fs.resolvePath(this.cwd, path)
     return this.fs.exists(resolved)
   }
 
   async isDirectory(path: string): Promise<boolean> {
     await this.ready()
-    const resolved = this.fs.resolvePath(this.currentCwd, path)
+    const resolved = this.fs.resolvePath(this.cwd, path)
     try {
       const st = await this.fs.stat(resolved)
       return st.isDirectory
@@ -372,7 +771,7 @@ export class SandboxSession {
 
   async readFile(path: string): Promise<string | null> {
     await this.ready()
-    const resolved = this.fs.resolvePath(this.currentCwd, path)
+    const resolved = this.fs.resolvePath(this.cwd, path)
     try {
       return await this.fs.readFile(resolved)
     } catch {
@@ -382,12 +781,14 @@ export class SandboxSession {
 
   async writeFile(path: string, content: string): Promise<void> {
     await this.ready()
-    const resolved = this.fs.resolvePath(this.currentCwd, path)
+    const resolved = this.fs.resolvePath(this.cwd, path)
     const slash = resolved.lastIndexOf('/')
     if (slash > 0) await this.fs.mkdir(resolved.slice(0, slash), { recursive: true })
     await this.fs.writeFile(resolved, content)
     if (this.mission && resolved === this.mission.editableFile.path) {
       this.writeDraftStorage(content)
+    } else if (!this.mission) {
+      await this.persistPlaygroundStorage()
     }
     this.notify()
   }
@@ -397,7 +798,7 @@ export class SandboxSession {
     maxEntries = 48,
   ): Promise<readonly { path: string; kind: 'file' | 'dir'; sizeBytes?: number }[]> {
     await this.ready()
-    const resolvedRoot = this.fs.resolvePath(this.currentCwd, rootPath)
+    const resolvedRoot = this.fs.resolvePath(this.cwd, rootPath)
     const out: { path: string; kind: 'file' | 'dir'; sizeBytes?: number }[] = []
 
     const walk = async (dir: string): Promise<void> => {
@@ -440,7 +841,6 @@ export class SandboxSession {
       return COMMON_COMPLETION_COMMANDS.filter(cmd => cmd.startsWith(current)).sort()
     }
 
-    // Context-aware completion for `module load <tab>` and `-p <tab>`
     const first = tokens[0]
     const second = tokens[1]
     if ((first === 'module' || first === 'ml') && tokens.length === 2) {
@@ -453,6 +853,9 @@ export class SandboxSession {
     ) {
       return this.profile.modules.map(m => m.id).filter(id => id.startsWith(current))
     }
+    if (first === 'ssh' && tokens.length === 2) {
+      return this.profile.nodes.map(n => n.name).filter(n => n.startsWith(current))
+    }
     if (tokens.at(-2) === '-p' || tokens.at(-2) === '--partition') {
       return this.profile.partitions.map(p => p.name).filter(n => n.startsWith(current))
     }
@@ -461,8 +864,8 @@ export class SandboxSession {
     const dirPrefix = slashIdx >= 0 ? current.slice(0, slashIdx + 1) : ''
     const baseFragment = slashIdx >= 0 ? current.slice(slashIdx + 1) : current
     const targetDir = dirPrefix
-      ? this.fs.resolvePath(this.currentCwd, dirPrefix.replace(/^~(?=\/|$)/, this.profile.homeDir))
-      : this.currentCwd
+      ? this.fs.resolvePath(this.cwd, dirPrefix.replace(/^~(?=\/|$)/, this.profile.homeDir))
+      : this.cwd
 
     try {
       const entries = await this.fs.readdir(targetDir)
@@ -482,8 +885,8 @@ export class SandboxSession {
 
   private inspectionSnapshot(): SandboxInspection {
     return {
-      cwd: this.currentCwd,
-      env: { ...this.currentEnv },
+      cwd: this.cwd,
+      env: { ...this.env },
       loadedModules: this.loadedModules,
       jobs: this.jobs.map(j => ({ ...j })),
       commandHistory: [...this.history],
@@ -506,13 +909,19 @@ export class SandboxSession {
     const homeEntries = await this.listTree(this.profile.homeDir, 24)
     const scratchEntries = await this.listTree(this.profile.scratchDir, 24)
     const loaded = this.loadedModules
-    const pathDirs = (this.currentEnv.PATH || BASE_SYSTEM_PATH).split(':').filter(Boolean)
+    const pathDirs = (this.env.PATH || BASE_SYSTEM_PATH).split(':').filter(Boolean)
+    const stackDesc = this.frames
+      .map(f => {
+        const h = f.env.HOSTNAME || this.profile.loginHost
+        return f.jobId ? `${h} (job ${f.jobId})` : h
+      })
+      .join(' -> ')
 
     const queuePanel: Panel = {
       kind: 'table',
       id: 'slurm-queue',
       title: 'Slurm Jobs',
-      subtitle: 'Live sbatch queue & recent job accounting (PD → R → CD / F)',
+      subtitle: 'Live sbatch & srun allocations (PD -> R -> CD / F)',
       columns: ['JobID', 'Name', 'Part', 'Node', 'GPUs', 'State', 'Exit'],
       rows: [...this.jobs].reverse().map(j => ({
         cells: [
@@ -526,30 +935,37 @@ export class SandboxSession {
         ],
         tone: j.state === 'CD' ? 'good' : j.state === 'F' || j.state === 'CA' ? 'bad' : 'warn',
       })),
-      emptyText: 'No batch jobs submitted yet. Run "sbatch job.sh" on login01.',
+      emptyText: 'No Slurm jobs yet. Try "sbatch" or "srun -p gpu-a30 -G 1 --pty /bin/bash".',
     }
 
     const envPanel: Panel = {
       kind: 'fields',
       id: 'shell-env',
       title: 'Shell & Lmod State',
-      subtitle: `Active interactive shell on ${this.currentEnv.HOSTNAME || this.profile.loginHost} (batch jobs start a separate shell)`,
+      subtitle:
+        this.frames.length > 1
+          ? `Interactive compute allocation on ${this.host} (type "exit" to return to ${this.profile.loginHost})`
+          : `Active shell on ${this.host} (sbatch jobs start a separate shell)`,
       fields: [
         {
+          key: 'SESSION STACK',
+          value: stackDesc,
+          tone: this.frames.length > 1 ? 'warn' : 'neutral',
+        },
+        {
           key: 'HOST · CWD',
-          value: `${this.currentEnv.HOSTNAME || this.profile.loginHost}:${this.currentCwd}`,
+          value: `${this.host}:${this.cwd}`,
           tone: 'neutral',
         },
         {
           key: 'LOADEDMODULES',
-          value: loaded.length ? loaded.join(', ') : '(none loaded in login shell)',
-          sub: 'Run "module load cuda/12.8" inside job.sh for batch runs',
+          value: loaded.length ? loaded.join(', ') : '(none loaded in active shell)',
           tone: loaded.length ? 'good' : 'neutral',
         },
         {
-          key: 'CUDA_HOME',
-          value: this.currentEnv.CUDA_HOME ?? '(unset)',
-          tone: this.currentEnv.CUDA_HOME ? 'good' : 'neutral',
+          key: 'CUDA_VISIBLE_DEVICES',
+          value: this.env.CUDA_VISIBLE_DEVICES ? this.env.CUDA_VISIBLE_DEVICES : '(none on this shell)',
+          tone: this.env.CUDA_VISIBLE_DEVICES ? 'good' : 'neutral',
         },
         {
           key: 'PATH',
@@ -564,7 +980,7 @@ export class SandboxSession {
       kind: 'tree',
       id: 'shared-fs',
       title: 'Shared Storage (/home & /scratch)',
-      subtitle: 'Click any file in the workbench to inspect its contents',
+      subtitle: 'Click any file to preview, or edit via nano / vim',
       entries: [
         { path: this.profile.homeDir, kind: 'dir' },
         ...homeEntries,
