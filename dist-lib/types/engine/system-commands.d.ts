@@ -1,5 +1,5 @@
 import type { Command } from 'just-bash/browser';
-import type { ClusterProfile, ProcessSpec } from './types.ts';
+import type { ClusterProfile, ProcessSpec } from './types.js';
 export interface SystemCommandHooks {
     readonly processes: ProcessSpec[];
     onHardwareInspect?: (cmd: string) => void;

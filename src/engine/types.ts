@@ -190,12 +190,35 @@ export interface MissionEvaluation {
   readonly summary: string
 }
 
+export interface SandboxCommandContext {
+  readonly cwd: string
+  readonly env: Map<string, string>
+  readonly stdin: string
+}
+
+export interface SandboxCommand {
+  readonly name: string
+  readonly trusted?: boolean
+  execute(
+    args: string[],
+    ctx: SandboxCommandContext,
+  ): Promise<{ stdout: string; stderr: string; exitCode: number }>
+}
+
+export interface ExecutedCommandRecord {
+  readonly command: string
+  readonly host: string
+  readonly cwd: string
+  readonly exitCode: number
+}
+
 export interface SandboxInspection {
   readonly cwd: string
   readonly env: Readonly<Record<string, string>>
   readonly loadedModules: readonly string[]
   readonly jobs: readonly SlurmJob[]
   readonly commandHistory: readonly string[]
+  readonly commands: readonly ExecutedCommandRecord[]
   readonly processes: readonly ProcessSpec[]
   fileExists(path: string): Promise<boolean>
   isDirectory(path: string): Promise<boolean>

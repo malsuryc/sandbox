@@ -1,5 +1,4 @@
-import type { Command } from 'just-bash/browser';
-import type { ClusterProfile, CommandResult, EditorSessionState, MissionEvaluation, MissionSpec, Panel, ProcessSpec, ShellFrameSummary, SlurmJob } from './types.ts';
+import type { ClusterProfile, CommandResult, EditorSessionState, ExecutedCommandRecord, MissionEvaluation, MissionSpec, Panel, ProcessSpec, SandboxCommand, ShellFrameSummary, SlurmJob } from './types.js';
 export interface SandboxSessionOptions {
     readonly profile?: ClusterProfile;
     readonly mission?: MissionSpec;
@@ -8,7 +7,7 @@ export interface SandboxSessionOptions {
         mode?: number;
     }>>;
     readonly initialCwd?: string;
-    readonly customCommands?: readonly Command[];
+    readonly customCommands?: readonly SandboxCommand[];
     readonly slurmDelaysMs?: {
         readonly pending?: number;
         readonly run?: number;
@@ -33,8 +32,11 @@ export declare class SandboxSession {
     private readonly storagePrefix;
     private readonly listeners;
     readonly history: string[];
+    readonly commandLog: ExecutedCommandRecord[];
     processes: ProcessSpec[];
     private readyPromise;
+    private markTurnStart;
+    private didTurnSurvive;
     private consumeFrameTransitions;
     constructor(options?: SandboxSessionOptions);
     ready(): Promise<void>;

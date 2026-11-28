@@ -1,12 +1,13 @@
 export { CompatShell, type CompatRunResult } from './engine/compat-shell.ts'
+export { BASE_SYSTEM_PATH, parseLoadedModules } from './engine/env-utils.ts'
 export { hpc4Profile } from './engine/hpc4-profile.ts'
-export { BASE_SYSTEM_PATH, parseLoadedModules } from './engine/lmod.ts'
 export { SandboxSession, type SandboxSessionOptions } from './engine/session.ts'
 export type {
   CacheSpec,
   ClusterProfile,
   CommandResult,
   EditorSessionState,
+  ExecutedCommandRecord,
   GpuSpec,
   MissionCheckStatus,
   MissionCheckpoint,
@@ -18,6 +19,8 @@ export type {
   Panel,
   PartitionSpec,
   ProcessSpec,
+  SandboxCommand,
+  SandboxCommandContext,
   SandboxInspection,
   ShellFrameSummary,
   SlurmJob,

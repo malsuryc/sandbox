@@ -1,5 +1,5 @@
-import { SandboxSession, type SandboxSessionOptions } from './session.ts';
-import type { ProcessSpec } from './types.ts';
+import { SandboxSession, type SandboxSessionOptions } from './session.js';
+import type { ProcessSpec } from './types.js';
 export interface CompatRunResult {
     readonly stdout: string;
     readonly stderr: string;

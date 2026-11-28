@@ -78,7 +78,7 @@ export const logDetectiveMission: MissionSpec = {
     { id: 'submit', label: 'Stage verified log', detail: 'Copy `ikj_reordered.log` to `submission.log`.' },
   ],
   async evaluate(state) {
-    const sawHw = state.commandHistory.some(c => /\blscpu\b/.test(c))
+    const sawHw = state.commands.some(c => c.exitCode === 0 && /\blscpu\b/.test(c.command))
     const sub = await state.readFile('/home/cadet/bench/submission.log')
     const okSub = Boolean(sub?.includes('1.1e-15 [PASS]'))
     const checkpoints = [
@@ -93,6 +93,18 @@ export const logDetectiveMission: MissionSpec = {
   },
 }
 ```
+
+### Persistence, Styling & Bundling Notes for Host Apps
+
+- **Reload persistence (`storageKeyPrefix`)**:
+  - **Persisted in `localStorage`**: the active mission's `editableFile` draft (`<prefix>:draft:<missionId>`) or Free Play `/home/cadet` text files (`<prefix>:playground-files`).
+  - **Ephemeral per reload**: Slurm `jobs` (`sbatch`, `srun`, `srun --pty`), `commands` / `commandHistory`, loaded Lmod modules, and `/scratch/cadet`. Host apps should record completed mission IDs in their own progress store inside `onComplete(evaluation)`.
+- **Bounded scrolling & container queries**:
+  - `.sb-shell` uses `@container sandbox` queries and bounds pane heights via `--sb-workbench-height` (default `clamp(480px, 68dvh, 720px)` in mission mode, `clamp(500px, 76dvh, 780px)` in playground mode), so long `cat` / `seq` outputs scroll strictly inside the terminal without stretching the host webpage.
+- **Theming**:
+  - Pass `theme: 'dark'` to `mountSandbox(el, { chrome: 'embedded', theme: 'dark' })` or override `--sb-surface`, `--sb-ink`, `--sb-line`, `--sb-blue`, `--sb-font-sans`, `--sb-font-mono`, and `--sb-workbench-height` on `.sb-root` (does not attach `:root[data-theme="dark"]` selectors, avoiding double-inversion in CSS-filtered hosts).
+- **Async runtime chunk**:
+  - `index.js` and `ui.js` are lightweight (`< 30 kB`) and dynamically load `bash-runtime.js` (`~375 kB` gzipped, fully self-contained with zero external runtime dependencies). If your Vite build checks pre-gzip chunk limits below `1.3 MB`, set `build.chunkSizeWarningLimit: 1400`.
 
 ### 4. Option C — Headless `SandboxSession` or Legacy `CompatShell`
 

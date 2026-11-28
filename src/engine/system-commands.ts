@@ -1,5 +1,5 @@
-import { defineCommand } from 'just-bash/browser'
 import type { Command } from 'just-bash/browser'
+import { defineLocalCommand as defineCommand } from './define-cmd.ts'
 import type { ClusterProfile, NodeSpec, ProcessSpec } from './types.ts'
 
 function resolveCurrentNode(profile: ClusterProfile, hostname: string): NodeSpec {

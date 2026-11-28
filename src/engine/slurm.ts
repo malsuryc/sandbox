@@ -1,5 +1,5 @@
-import { defineCommand } from 'just-bash/browser'
 import type { BashExecResult, Command, InMemoryFs } from 'just-bash/browser'
+import { defineLocalCommand as defineCommand } from './define-cmd.ts'
 import { BASE_SYSTEM_PATH, parseLoadedModules } from './lmod.ts'
 import type { ClusterProfile, NodeSpec, PartitionSpec, SlurmJob } from './types.ts'
 
@@ -818,6 +818,33 @@ export class SlurmScheduler {
         }
       }
 
+      const jobId = this.nextJobId++
+      env.SLURM_JOB_ID = String(jobId)
+      env.SLURM_JOBID = String(jobId)
+      const stepJob: SlurmJob = {
+        id: jobId,
+        name: req.jobName ?? targetProg,
+        user: this.opts.profile.user,
+        partition: alloc.partition.name,
+        nodes: req.nodes,
+        cpusPerTask: req.cpusPerTask,
+        gpusPerNode: req.gpusPerNode,
+        memoryMiB: alloc.memMiB,
+        timeLimit: req.timeLimit,
+        scriptPath: parsed.rest.join(' '),
+        workDir,
+        stdoutPath: '(srun)',
+        stderrPath: '(srun)',
+        submittedAtMs: Date.now(),
+        state: 'R',
+        reason: 'None',
+        nodelist: alloc.node.name,
+        exitCode: 0,
+        elapsedSeconds: 1,
+      }
+      this.jobs.push(stepJob)
+      this.opts.onStateChange?.()
+
       const quotedCmd = parsed.rest.map(t => `'${t.replace(/'/g, `'\\''`)}'`).join(' ')
       const res = await this.opts.executeOnCompute({
         scriptBody: quotedCmd,
@@ -825,6 +852,13 @@ export class SlurmScheduler {
         cwd: workDir,
         env,
       })
+
+      stepJob.exitCode = res.exitCode
+      stepJob.loadedModulesAtFinish = parseLoadedModules(res.env)
+      stepJob.state = res.exitCode === 0 ? 'CD' : 'F'
+      stepJob.reason = res.exitCode === 0 ? 'None' : 'NonZeroExitCode'
+      this.opts.onStateChange?.()
+
       return {
         stdout: res.stdout,
         stderr: res.stderr,

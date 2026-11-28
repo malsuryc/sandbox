@@ -1,8 +1,12 @@
 {
   "name": "@malsuryc/sandbox",
-  "version": "0.1.0",
-  "private": true,
+  "version": "0.2.0",
+  "license": "MIT",
   "description": "Zero-backend HPC cluster sandbox (Bash + Slurm + Lmod + /scratch) for static sites",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/malsuryc/sandbox.git"
+  },
   "type": "module",
   "files": [
     "dist-lib/",
@@ -30,7 +34,7 @@
     "build": "npm run build:lib && tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "node --test \"tests/*.test.ts\"",
-    "check": "npm test && npm run build"
+    "check": "npm run build:lib && npm test && tsc --noEmit && vite build"
   },
   "dependencies": {
     "just-bash": "^3.6.1"

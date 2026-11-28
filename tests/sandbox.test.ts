@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 import { CompatShell, SandboxSession } from '../src/index.ts'
 import { firstGpuSweepMission, STARTER_JOB_SCRIPT } from '../src/missions/index.ts'
@@ -216,5 +218,89 @@ describe('Engine A — Interactive srun --pty, ssh pam_slurm_adopt, cache lscpu,
     // Verify exported UI stylesheet never leaks unscoped :root, body, or bare element rules
     const css = readFileSync(new URL('../src/ui/workbench.css', import.meta.url), 'utf8')
     assert.doesNotMatch(css, /(^|\})\s*(:root|html|body|\*|button)\s*[,{]/m)
+  })
+
+  it('records one-shot srun jobs, structured command logs, and compound && exit semantics', async () => {
+    const session = new SandboxSession({ slurmDelaysMs: { pending: 0, run: 0 } })
+
+    const oneShot = await session.run('srun -p gpu-a30 -G 1 nvidia-smi -L')
+    assert.equal(oneShot.exitCode, 0)
+    assert.equal(session.jobs.length, 1)
+    assert.equal(session.jobs[0]?.stdoutPath, '(srun)')
+    assert.equal(session.jobs[0]?.state, 'CD')
+    assert.equal(session.jobs[0]?.gpusPerNode, 1)
+    assert.equal(session.commandLog.at(-1)?.host, 'login01')
+    assert.equal(session.commandLog.at(-1)?.exitCode, 0)
+
+    // Enter interactive compute shell on gpu01
+    await session.run('srun -p gpu-a30 -G 1 --pty /bin/bash')
+    assert.equal(session.host, 'gpu01')
+
+    // Short-circuited `false && exit` and subshell `(exit 3)` must NOT pop gpu01
+    const shortCircuit = await session.run('false && exit')
+    assert.equal(shortCircuit.exitCode, 1)
+    assert.equal(session.host, 'gpu01')
+
+    const subshellExit = await session.run('(exit 3)')
+    assert.equal(subshellExit.exitCode, 3)
+    assert.equal(session.host, 'gpu01')
+
+    // Compound `nvidia-smi -L && exit` preserves command stdout AND pops gpu01 -> login01
+    const compoundExit = await session.run('nvidia-smi -L && exit')
+    assert.equal(compoundExit.exitCode, 0)
+    assert.match(compoundExit.stdout, /GPU 0: NVIDIA A30/)
+    assert.match(compoundExit.stdout, /Relinquishing job allocation/)
+    assert.equal(session.host, 'login01')
+    assert.equal(session.jobs[1]?.state, 'CD')
+  })
+})
+
+describe('Package dist-lib invariants', () => {
+  it('ships self-contained ESM chunks without bare external imports or .ts specifier leaks in .d.ts', () => {
+    const distLibDir = fileURLToPath(new URL('../dist-lib', import.meta.url))
+    if (!existsSync(distLibDir)) return
+
+    const walk = (dir: string): string[] =>
+      readdirSync(dir).flatMap(name => {
+        const full = join(dir, name)
+        return statSync(full).isDirectory() ? walk(full) : [full]
+      })
+
+    const files = walk(distLibDir)
+    // Walk only the reachable public .d.ts graph from the 3 exported entrypoints
+    const entryDts = [
+      join(distLibDir, 'types/index.d.ts'),
+      join(distLibDir, 'types/missions/index.d.ts'),
+      join(distLibDir, 'types/ui/index.d.ts'),
+    ]
+    const visitedDts = new Set<string>()
+    const checkDtsGraph = (dtsPath: string) => {
+      if (visitedDts.has(dtsPath)) return
+      visitedDts.add(dtsPath)
+      const content = readFileSync(dtsPath, 'utf8')
+      assert.doesNotMatch(content, /from\s+['"][^'"]+\.ts['"]/, `.ts extension leaked in ${dtsPath}`)
+      assert.doesNotMatch(content, /just-bash/, `internal dependency type leaked in ${dtsPath}`)
+      for (const m of content.matchAll(/from\s+['"](\.\.?\/[^'"]+)\.js['"]/g)) {
+        const nextDts = join(dtsPath, '..', `${m[1]}.d.ts`)
+        checkDtsGraph(nextDts)
+      }
+    }
+    for (const entry of entryDts) checkDtsGraph(entry)
+    assert.ok(visitedDts.size >= 5)
+
+    const jsFiles = files.filter(f => f.endsWith('.js'))
+    for (const jsFile of jsFiles) {
+      const content = readFileSync(jsFile, 'utf8')
+      const specifiers = [
+        ...content.matchAll(/(?:^|[;\n])\s*(?:import|export)\s+(?:[\w*{}\s,$]+from\s+)?['"]([^'"]+)['"]/g),
+      ].map(m => m[1]!)
+      for (const spec of specifiers) {
+        assert.ok(spec.startsWith('./') || spec.startsWith('../'), `undeclared bare import "${spec}" in ${jsFile}`)
+      }
+    }
+
+    // Entrypoints index.js and ui.js stay lightweight (< 50 KB) with bash-runtime split out
+    assert.ok(statSync(join(distLibDir, 'index.js')).size < 50_000)
+    assert.ok(statSync(join(distLibDir, 'ui.js')).size < 50_000)
   })
 })

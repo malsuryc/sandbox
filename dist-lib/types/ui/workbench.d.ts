@@ -1,13 +1,15 @@
-import { SandboxSession, type SandboxSessionOptions } from '../engine/session.ts';
-import type { MissionEvaluation } from '../engine/types.ts';
+import { SandboxSession, type SandboxSessionOptions } from '../engine/session.js';
+import type { MissionEvaluation } from '../engine/types.js';
 export type SandboxChromeMode = 'standalone' | 'embedded';
 export interface MountSandboxOptions extends SandboxSessionOptions {
     readonly title?: string;
     /**
-     * 'standalone' renders the top bar; 'embedded' omits page-level chrome so the
-     * workbench drops cleanly inside a host page such as hkust-asc/hub.
+     * 'standalone' renders the top bar and <main>; 'embedded' omits page-level chrome
+     * and uses <div> landmarks so the workbench drops cleanly inside an existing host <main>.
      */
     readonly chrome?: SandboxChromeMode;
+    /** Optional explicit color theme on `.sb-root` (or override `--sb-*` CSS custom properties). */
+    readonly theme?: 'light' | 'dark';
     /** Starter command chips shown in Playground mode when `mission` is omitted. */
     readonly playgroundStarters?: readonly string[];
     /** Fired the first time a guided mission reaches all checkpoints passed. */

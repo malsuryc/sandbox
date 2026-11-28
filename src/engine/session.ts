@@ -1,5 +1,5 @@
-import { Bash, InMemoryFs } from 'just-bash/browser'
-import type { Command } from 'just-bash/browser'
+import type { Bash, InMemoryFs } from 'just-bash/browser'
+import { defineLocalCommand } from './define-cmd.ts'
 import { hpc4Profile } from './hpc4-profile.ts'
 import { BASE_SYSTEM_PATH, createLmodCommand, parseLoadedModules, seedModuleFilesystem } from './lmod.ts'
 import { SlurmScheduler } from './slurm.ts'
@@ -8,10 +8,12 @@ import type {
   ClusterProfile,
   CommandResult,
   EditorSessionState,
+  ExecutedCommandRecord,
   MissionEvaluation,
   MissionSpec,
   Panel,
   ProcessSpec,
+  SandboxCommand,
   SandboxInspection,
   ShellFrameSummary,
   SlurmJob,
@@ -22,7 +24,7 @@ export interface SandboxSessionOptions {
   readonly mission?: MissionSpec
   readonly seedFiles?: Readonly<Record<string, string | { content: string; mode?: number }>>
   readonly initialCwd?: string
-  readonly customCommands?: readonly Command[]
+  readonly customCommands?: readonly SandboxCommand[]
   readonly slurmDelaysMs?: { readonly pending?: number; readonly run?: number }
   readonly storageKeyPrefix?: string
   /** Set true (default) to allow `nano` / `vim` to open an interactive buffer state. */
@@ -139,13 +141,16 @@ export class SandboxSession {
   private slurm!: SlurmScheduler
   private frames: InternalShellFrame[] = []
   private activeEditorState: EditorSessionState | null = null
-  private readonly customCommands: readonly Command[]
+  private readonly customCommands: readonly SandboxCommand[]
   private readonly slurmDelaysMs: { readonly pending?: number; readonly run?: number }
   private readonly storagePrefix: string | null
   private readonly listeners = new Set<() => void>()
   readonly history: string[] = []
+  readonly commandLog: ExecutedCommandRecord[] = []
   processes: ProcessSpec[] = []
   private readyPromise: Promise<void>
+  private markTurnStart!: () => void
+  private didTurnSurvive!: () => boolean
   private consumeFrameTransitions!: () => {
     pushed: InternalShellFrame | null
     cancelled: number[]
@@ -274,6 +279,7 @@ export class SandboxSession {
   }
 
   private async initialize(restoreSavedState: boolean): Promise<void> {
+    const { Bash, InMemoryFs } = await import('./bash-runtime.ts')
     this.slurm?.reset()
     this.activeEditorState = null
     this.fs = new InMemoryFs()
@@ -496,6 +502,17 @@ export class SandboxSession {
       },
     ]
 
+    let turnSurvived = false
+    this.markTurnStart = () => {
+      turnSurvived = false
+    }
+    this.didTurnSurvive = () => turnSurvived
+    const turnDoneCmd = defineLocalCommand('__hpc_turn_done', async args => {
+      turnSurvived = true
+      const code = Number.parseInt(args[0] ?? '0', 10)
+      return { stdout: '', stderr: '', exitCode: Number.isFinite(code) ? code : 0 }
+    })
+
     this.consumeFrameTransitions = () => {
       const pushed = pendingFramePush
       pendingFramePush = null
@@ -504,11 +521,17 @@ export class SandboxSession {
       return { pushed, cancelled }
     }
 
+    const wrappedCustom = this.customCommands.map(c =>
+      defineLocalCommand(c.name, (args, ctx) =>
+        c.execute(args, { cwd: ctx.cwd, env: ctx.env, stdin: String(ctx.stdin) }),
+      ),
+    )
+
     this.bash = new Bash({
       fs: this.fs,
       cwd: startCwd,
       env: baseEnv,
-      customCommands: [lmodCmd, ...sysCmds, ...slurmCmds, ...this.customCommands],
+      customCommands: [lmodCmd, ...sysCmds, ...slurmCmds, turnDoneCmd, ...wrappedCustom],
     })
   }
 
@@ -645,15 +668,20 @@ export class SandboxSession {
 
     this.history.push(trimmed)
 
+    const callerFrame = this.topFrame
+    const callerHost = callerFrame.env.HOSTNAME || this.profile.loginHost
+    const callerCwd = callerFrame.cwd
+
     const exitMatch = /^(?:exit|logout)(?:\s+(\d+))?$/.exec(trimmed)
     if (exitMatch) {
       const code = exitMatch[1] ? Number.parseInt(exitMatch[1], 10) : 0
-      return this.exitInteractiveShell(code)
+      const exitRes = await this.exitInteractiveShell(code)
+      this.commandLog.push({ command: trimmed, host: callerHost, cwd: callerCwd, exitCode: exitRes.exitCode })
+      return exitRes
     }
 
-    const callerFrame = this.topFrame
-    const callerHost = callerFrame.env.HOSTNAME || this.profile.loginHost
     const editorBefore = this.activeEditorState
+    this.markTurnStart()
 
     const envForTurn: Record<string, string> = {
       ...callerFrame.env,
@@ -662,7 +690,7 @@ export class SandboxSession {
       BASH_HISTORY: JSON.stringify(this.history),
     }
 
-    const wrapped = `${SHELL_PRELUDE}\n${commandLine}`
+    const wrapped = `${SHELL_PRELUDE}\n${commandLine}\n__hpc_turn_done "$?"`
     const result = await this.bash.exec(wrapped, {
       cwd: callerFrame.cwd,
       env: envForTurn,
@@ -689,10 +717,32 @@ export class SandboxSession {
       this.frames.push(pushed)
     }
 
+    let finalStdout = result.stdout
     let extraNotice = ''
     if (callerFrame.jobId !== undefined && cancelled.includes(callerFrame.jobId)) {
       extraNotice = `srun: Job step aborted: allocation ${callerFrame.jobId} cancelled.\n`
     }
+
+    // Handle compound `cmd && exit` or `cmd; logout` when top-level shell exited cleanly before __hpc_turn_done
+    const isParseOrLimitFailure =
+      /^bash: (?:syntax error:|line \d+:|execution limit|security violation)/m.test(result.stderr) ||
+      result.exitCode === 124 ||
+      result.exitCode === 126
+    if (!this.didTurnSurvive() && !isParseOrLimitFailure && !pushed) {
+      if (this.frames.length > 1) {
+        const exitRes = await this.exitInteractiveShell(result.exitCode)
+        finalStdout = `${finalStdout}${exitRes.stdout}`
+      } else {
+        extraNotice = `${extraNotice}logout: primary ${this.profile.loginHost} session stays open (use Reset to start fresh).\n`
+      }
+    }
+
+    this.commandLog.push({
+      command: trimmed,
+      host: callerHost,
+      cwd: callerCwd,
+      exitCode: result.exitCode,
+    })
 
     if (this.mission) {
       const currentDraft = await this.readFile(this.mission.editableFile.path)
@@ -707,7 +757,7 @@ export class SandboxSession {
     this.notify()
     return {
       command: commandLine,
-      stdout: result.stdout,
+      stdout: finalStdout,
       stderr: `${result.stderr}${extraNotice}`,
       exitCode: result.exitCode,
       cwd: this.cwd,
@@ -726,6 +776,7 @@ export class SandboxSession {
     await this.ready()
     const preservedScript = this.mission ? await this.readFile(this.mission.editableFile.path) : null
     this.history.length = 0
+    this.commandLog.length = 0
     this.readyPromise = this.initialize(!this.mission)
     await this.readyPromise
     if (this.mission && preservedScript !== null) {
@@ -747,6 +798,7 @@ export class SandboxSession {
     if (this.mission) this.writeDraftStorage(this.mission.editableFile.initialContent)
     this.clearPlaygroundStorage()
     this.history.length = 0
+    this.commandLog.length = 0
     this.readyPromise = this.initialize(false)
     await this.readyPromise
     this.notify()
@@ -890,6 +942,7 @@ export class SandboxSession {
       loadedModules: this.loadedModules,
       jobs: this.jobs.map(j => ({ ...j })),
       commandHistory: [...this.history],
+      commands: this.commandLog.map(c => ({ ...c })),
       processes: this.processes.map(p => ({ ...p })),
       fileExists: path => this.fileExists(path),
       isDirectory: path => this.isDirectory(path),

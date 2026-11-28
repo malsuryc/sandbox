@@ -1,5 +1,5 @@
 import type { BashExecResult, Command, InMemoryFs } from 'just-bash/browser';
-import type { ClusterProfile, SlurmJob } from './types.ts';
+import type { ClusterProfile, SlurmJob } from './types.js';
 export interface BatchExecInput {
     readonly scriptBody: string;
     readonly scriptArgs: readonly string[];

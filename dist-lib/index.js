@@ -3,10 +3,7 @@ import { B as u, h as p, p as l } from "./session.js";
 class n {
   session;
   constructor(s = {}) {
-    this.session = new r({
-      ...s,
-      slurmDelaysMs: s.slurmDelaysMs ?? { pending: 0, run: 0 }
-    });
+    this.session = new r({ ...s, slurmDelaysMs: s.slurmDelaysMs ?? { pending: 0, run: 0 } });
   }
   get cwd() {
     return this.session.cwd;
@@ -25,11 +22,7 @@ class n {
   }
   async run(s) {
     const e = await this.session.run(s);
-    return {
-      stdout: e.stdout,
-      stderr: e.stderr,
-      code: e.exitCode
-    };
+    return { stdout: e.stdout, stderr: e.stderr, code: e.exitCode };
   }
 }
 export {

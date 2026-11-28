@@ -1,6 +1,20 @@
-import { copyFileSync, mkdirSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defineConfig } from 'vite'
+import { defineConfig, transformWithEsbuild } from 'vite'
+
+function rewriteDtsExtensions(dir: string): void {
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name)
+    if (statSync(full).isDirectory()) {
+      rewriteDtsExtensions(full)
+    } else if (full.endsWith('.d.ts')) {
+      const original = readFileSync(full, 'utf8')
+      const updated = original.replace(/(from\s+['"]\.\.?\/[^'"]+)\.ts(['"])/g, '$1.js$2')
+      if (updated !== original) writeFileSync(full, updated)
+    }
+  }
+}
 
 export default defineConfig({
   resolve: {
@@ -12,6 +26,8 @@ export default defineConfig({
     outDir: 'dist-lib',
     emptyOutDir: false,
     sourcemap: false,
+    minify: 'esbuild',
+    chunkSizeWarningLimit: 1400,
     lib: {
       entry: {
         index: fileURLToPath(new URL('./src/index.ts', import.meta.url)),
@@ -22,7 +38,6 @@ export default defineConfig({
       fileName: (_format, entryName) => `${entryName}.js`,
     },
     rollupOptions: {
-      external: ['diff', 'sprintf-js', 'turndown'],
       output: {
         entryFileNames: '[name].js',
         chunkFileNames: '[name].js',
@@ -31,10 +46,18 @@ export default defineConfig({
   },
   plugins: [
     {
-      name: 'copy-scoped-styles',
+      name: 'minify-lib-chunks-and-copy-styles',
+      async renderChunk(code) {
+        const res = await transformWithEsbuild(code, 'chunk.js', {
+          minify: true,
+          target: 'es2023',
+        })
+        return { code: res.code, map: null }
+      },
       closeBundle() {
         mkdirSync('dist-lib', { recursive: true })
         copyFileSync('src/ui/workbench.css', 'dist-lib/styles.css')
+        rewriteDtsExtensions('dist-lib/types')
       },
     },
   ],

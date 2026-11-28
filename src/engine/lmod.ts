@@ -1,8 +1,9 @@
-import { defineCommand } from 'just-bash/browser'
 import type { Command, InMemoryFs } from 'just-bash/browser'
+import { defineLocalCommand as defineCommand } from './define-cmd.ts'
+import { BASE_SYSTEM_PATH, parseLoadedModules } from './env-utils.ts'
 import type { ClusterProfile, ModuleSpec } from './types.ts'
 
-export const BASE_SYSTEM_PATH = '/usr/local/bin:/usr/bin:/bin'
+export { BASE_SYSTEM_PATH, parseLoadedModules } from './env-utils.ts'
 
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`
@@ -28,6 +29,10 @@ ml() {
   else
     module load "$@"
   fi
+}
+
+logout() {
+  exit "\${1:-0}"
 }
 `
 
@@ -63,18 +68,6 @@ export async function seedModuleFilesystem(fs: InMemoryFs, profile: ClusterProfi
       await fs.chmod(exePath, 0o755)
     }
   }
-}
-
-function isStringMap(
-  env: ReadonlyMap<string, string> | Readonly<Record<string, string>>,
-): env is ReadonlyMap<string, string> {
-  return typeof (env as ReadonlyMap<string, string>).get === 'function'
-}
-
-export function parseLoadedModules(env: ReadonlyMap<string, string> | Readonly<Record<string, string>>): string[] {
-  const raw = isStringMap(env) ? env.get('LOADEDMODULES') : env.LOADEDMODULES
-  if (!raw) return []
-  return raw.split(':').map((s: string) => s.trim()).filter(Boolean)
 }
 
 function resolveModuleSpec(profile: ClusterProfile, query: string): ModuleSpec | undefined {

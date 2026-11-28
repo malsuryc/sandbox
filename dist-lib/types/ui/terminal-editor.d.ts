@@ -1,5 +1,5 @@
-import type { SandboxSession } from '../engine/session.ts';
-import type { EditorSessionState } from '../engine/types.ts';
+import type { SandboxSession } from '../engine/session.js';
+import type { EditorSessionState } from '../engine/types.js';
 export interface MountedTerminalEditor {
     focus(): void;
     destroy(): void;

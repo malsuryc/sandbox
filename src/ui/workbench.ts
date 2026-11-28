@@ -7,10 +7,12 @@ export type SandboxChromeMode = 'standalone' | 'embedded'
 export interface MountSandboxOptions extends SandboxSessionOptions {
   readonly title?: string
   /**
-   * 'standalone' renders the top bar; 'embedded' omits page-level chrome so the
-   * workbench drops cleanly inside a host page such as hkust-asc/hub.
+   * 'standalone' renders the top bar and <main>; 'embedded' omits page-level chrome
+   * and uses <div> landmarks so the workbench drops cleanly inside an existing host <main>.
    */
   readonly chrome?: SandboxChromeMode
+  /** Optional explicit color theme on `.sb-root` (or override `--sb-*` CSS custom properties). */
+  readonly theme?: 'light' | 'dark'
   /** Starter command chips shown in Playground mode when `mission` is omitted. */
   readonly playgroundStarters?: readonly string[]
   /** Fired the first time a guided mission reaches all checkpoints passed. */
@@ -77,6 +79,10 @@ export async function mountSandbox(
   let notifiedCompletion = false
   let mountedTedit: MountedTerminalEditor | null = null
   let mountedTeditKey = ''
+  const uiAbort = new AbortController()
+  const listenerOpts = { signal: uiAbort.signal }
+  const workbenchTag = chrome === 'standalone' ? 'main' : 'div'
+  const themeAttr = options.theme ? ` data-theme="${options.theme}"` : ''
 
   const actionsHtml = mission
     ? `<button type="button" data-action="reset-machine" title="Clear jobs, modules, and /scratch while keeping your edited script">Reset machine</button>
@@ -151,14 +157,14 @@ export async function mountSandbox(
     : ''
 
   root.innerHTML = `
-    <div class="sb-root">
+    <div class="sb-root" data-chrome="${chrome}"${themeAttr}>
       <div class="sb-shell" data-chrome="${chrome}">
         ${topbarHtml}
         ${briefHtml}
-        <main class="sb-workbench" data-layout="${layout}">
+        <${workbenchTag} class="sb-workbench is-${layout}" data-layout="${layout}">
           ${scriptPaneHtml}
 
-          <section class="sb-pane" aria-label="Interactive cluster shell">
+          <section class="sb-pane sb-terminal-pane" aria-label="Interactive cluster shell">
             <div class="sb-pane-head">
               <span class="sb-pane-title" data-role="terminal-title">SSH Terminal · ${escapeHtml(session.host)}</span>
               <span class="sb-pane-meta" data-role="terminal-meta">srun --pty, vim/nano, pipes &amp; loops</span>
@@ -170,7 +176,7 @@ export async function mountSandbox(
                 .join('')}
             </div>
             <div class="sb-terminal-wrap">
-              <div data-role="tedit-host" hidden style="display:flex;flex:1;flex-direction:column"></div>
+              <div data-role="tedit-host" hidden style="display:flex;flex:1;flex-direction:column;min-height:0"></div>
               <div data-role="shell-io" style="display:flex;flex:1;flex-direction:column;min-height:0">
                 <div class="sb-transcript" data-role="transcript" aria-live="polite">
                   <div class="sb-banner-note">
@@ -197,14 +203,14 @@ export async function mountSandbox(
             </div>
           </section>
 
-          <aside class="sb-pane" aria-label="Cluster state inspector">
+          <aside class="sb-pane sb-inspector-pane" aria-label="Cluster state inspector">
             <div class="sb-pane-head">
               <span class="sb-pane-title">Cluster Inspector</span>
               <span class="sb-pane-meta">Live state</span>
             </div>
             <div class="sb-inspector" data-role="inspector"></div>
           </aside>
-        </main>
+        </${workbenchTag}>
       </div>
     </div>
   `
@@ -457,154 +463,182 @@ export async function mountSandbox(
   }
 
   if (mission && editor && syncStatus) {
-    editor.addEventListener('focus', () => {
-      editorFocused = true
-    })
+    editor.addEventListener(
+      'focus',
+      () => {
+        editorFocused = true
+      },
+      listenerOpts,
+    )
 
-    editor.addEventListener('blur', () => {
-      editorFocused = false
-    })
+    editor.addEventListener(
+      'blur',
+      () => {
+        editorFocused = false
+      },
+      listenerOpts,
+    )
 
-    editor.addEventListener('input', () => {
-      syncStatus.textContent = 'Saving…'
-      void session.writeFile(mission.editableFile.path, editor.value).then(() => {
-        syncStatus.textContent = `Synced with ${mission.editableFile.path}`
-      })
-    })
+    editor.addEventListener(
+      'input',
+      () => {
+        syncStatus.textContent = 'Saving…'
+        void session.writeFile(mission.editableFile.path, editor.value).then(() => {
+          syncStatus.textContent = `Synced with ${mission.editableFile.path}`
+        })
+      },
+      listenerOpts,
+    )
 
-    editor.addEventListener('keydown', e => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-        e.preventDefault()
-        const scriptName = mission.editableFile.path.split('/').at(-1) ?? 'job.sh'
-        void session.writeFile(mission.editableFile.path, editor.value).then(() => runCommand(`sbatch ${scriptName}`))
-      }
-    })
+    editor.addEventListener(
+      'keydown',
+      e => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault()
+          const scriptName = mission.editableFile.path.split('/').at(-1) ?? 'job.sh'
+          void session.writeFile(mission.editableFile.path, editor.value).then(() => runCommand(`sbatch ${scriptName}`))
+        }
+      },
+      listenerOpts,
+    )
   }
 
-  cmdForm.addEventListener('submit', e => {
-    e.preventDefault()
-    const value = cmdInput.value
-    cmdInput.value = ''
-    void runCommand(value)
-  })
+  cmdForm.addEventListener(
+    'submit',
+    e => {
+      e.preventDefault()
+      const value = cmdInput.value
+      cmdInput.value = ''
+      void runCommand(value)
+    },
+    listenerOpts,
+  )
 
-  cmdInput.addEventListener('keydown', e => {
-    if (e.ctrlKey && e.key.toLowerCase() === 'd' && cmdInput.value === '') {
-      e.preventDefault()
-      void runCommand('exit')
-      return
-    }
-    if (e.key === 'ArrowUp') {
-      e.preventDefault()
-      if (historyCursor > 0) {
-        historyCursor--
-        cmdInput.value = session.history[historyCursor] ?? ''
+  cmdInput.addEventListener(
+    'keydown',
+    e => {
+      if (e.ctrlKey && e.key.toLowerCase() === 'd' && cmdInput.value === '') {
+        e.preventDefault()
+        void runCommand('exit')
+        return
       }
-      return
-    }
-    if (e.key === 'ArrowDown') {
-      e.preventDefault()
-      if (historyCursor < session.history.length - 1) {
-        historyCursor++
-        cmdInput.value = session.history[historyCursor] ?? ''
-      } else {
-        historyCursor = session.history.length
-        cmdInput.value = ''
-      }
-      return
-    }
-    if (e.ctrlKey && e.key.toLowerCase() === 'l') {
-      e.preventDefault()
-      transcript.innerHTML = ''
-      return
-    }
-    if (e.key === 'Tab') {
-      e.preventDefault()
-      const line = cmdInput.value
-      const cursor = cmdInput.selectionStart ?? line.length
-      void session.complete(line, cursor).then(matches => {
-        if (!matches.length) {
-          completionHint.hidden = true
-          return
+      if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        if (historyCursor > 0) {
+          historyCursor--
+          cmdInput.value = session.history[historyCursor] ?? ''
         }
-        const before = line.slice(0, cursor)
-        const after = line.slice(cursor)
-        const tokenStart = Math.max(before.lastIndexOf(' ') + 1, 0)
-        const currentToken = before.slice(tokenStart)
-        if (matches.length === 1) {
-          const single = matches[0]!
-          const suffix = single.endsWith('/') ? '' : ' '
-          const updatedBefore = `${before.slice(0, tokenStart)}${single}${suffix}`
-          cmdInput.value = `${updatedBefore}${after}`
-          cmdInput.setSelectionRange(updatedBefore.length, updatedBefore.length)
-          completionHint.hidden = true
+        return
+      }
+      if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        if (historyCursor < session.history.length - 1) {
+          historyCursor++
+          cmdInput.value = session.history[historyCursor] ?? ''
         } else {
-          const shared = commonPrefix(matches)
-          if (shared.length > currentToken.length) {
-            const updatedBefore = `${before.slice(0, tokenStart)}${shared}`
+          historyCursor = session.history.length
+          cmdInput.value = ''
+        }
+        return
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === 'l') {
+        e.preventDefault()
+        transcript.innerHTML = ''
+        return
+      }
+      if (e.key === 'Tab') {
+        e.preventDefault()
+        const line = cmdInput.value
+        const cursor = cmdInput.selectionStart ?? line.length
+        void session.complete(line, cursor).then(matches => {
+          if (!matches.length) {
+            completionHint.hidden = true
+            return
+          }
+          const before = line.slice(0, cursor)
+          const after = line.slice(cursor)
+          const tokenStart = Math.max(before.lastIndexOf(' ') + 1, 0)
+          const currentToken = before.slice(tokenStart)
+          if (matches.length === 1) {
+            const single = matches[0]!
+            const suffix = single.endsWith('/') ? '' : ' '
+            const updatedBefore = `${before.slice(0, tokenStart)}${single}${suffix}`
             cmdInput.value = `${updatedBefore}${after}`
             cmdInput.setSelectionRange(updatedBefore.length, updatedBefore.length)
+            completionHint.hidden = true
+          } else {
+            const shared = commonPrefix(matches)
+            if (shared.length > currentToken.length) {
+              const updatedBefore = `${before.slice(0, tokenStart)}${shared}`
+              cmdInput.value = `${updatedBefore}${after}`
+              cmdInput.setSelectionRange(updatedBefore.length, updatedBefore.length)
+            }
+            completionHint.hidden = false
+            completionHint.textContent = matches.join('  ')
           }
-          completionHint.hidden = false
-          completionHint.textContent = matches.join('  ')
-        }
-      })
-    }
-  })
+        })
+      }
+    },
+    listenerOpts,
+  )
 
-  root.addEventListener('click', e => {
-    const target = (e.target as HTMLElement | null)?.closest<HTMLElement>(
-      '[data-action], [data-starter], [data-preview-file], [data-edit-file]',
-    )
-    if (!target) return
+  root.addEventListener(
+    'click',
+    e => {
+      const target = (e.target as HTMLElement | null)?.closest<HTMLElement>(
+        '[data-action], [data-starter], [data-preview-file], [data-edit-file]',
+      )
+      if (!target) return
 
-    const starter = target.dataset.starter
-    if (starter) {
-      cmdInput.focus()
-      void runCommand(starter)
-      return
-    }
+      const starter = target.dataset.starter
+      if (starter) {
+        cmdInput.focus()
+        void runCommand(starter)
+        return
+      }
 
-    const fileToPreview = target.dataset.previewFile
-    if (fileToPreview) {
-      previewPath = fileToPreview
-      void refreshUi()
-      return
-    }
+      const fileToPreview = target.dataset.previewFile
+      if (fileToPreview) {
+        previewPath = fileToPreview
+        void refreshUi()
+        return
+      }
 
-    const fileToEdit = target.dataset.editFile
-    if (fileToEdit) {
-      void session.openEditor('vim', fileToEdit)
-      return
-    }
+      const fileToEdit = target.dataset.editFile
+      if (fileToEdit) {
+        void session.openEditor('vim', fileToEdit)
+        return
+      }
 
-    const action = target.dataset.action
-    if (action === 'close-preview') {
-      previewPath = null
-      void refreshUi()
-    } else if (action === 'submit-sbatch' && mission && editor) {
-      const scriptName = mission.editableFile.path.split('/').at(-1) ?? 'job.sh'
-      void session.writeFile(mission.editableFile.path, editor.value).then(() => runCommand(`sbatch ${scriptName}`))
-    } else if (action === 'reset-machine') {
-      previewPath = null
-      void session.resetMachine().then(() => {
-        transcript.innerHTML = `<div class="sb-banner-note">Session reset (Slurm queue, loaded modules, and /scratch cleared; your files were preserved).</div>`
-        return refreshUi()
-      })
-    } else if (action === 'reset-all') {
-      previewPath = null
-      void session.resetAll().then(() => {
-        transcript.innerHTML = `<div class="sb-banner-note">Playground reset to clean starter files.</div>`
-        return refreshUi()
-      })
-    } else if (action === 'revert-script' && mission && editor && syncStatus) {
-      void session.revertEditableFile().then(async () => {
-        editor.value = (await session.readFile(mission.editableFile.path)) ?? mission.editableFile.initialContent
-        syncStatus.textContent = `Reverted ${mission.editableFile.path} to starter`
-        await refreshUi()
-      })
-    }
-  })
+      const action = target.dataset.action
+      if (action === 'close-preview') {
+        previewPath = null
+        void refreshUi()
+      } else if (action === 'submit-sbatch' && mission && editor) {
+        const scriptName = mission.editableFile.path.split('/').at(-1) ?? 'job.sh'
+        void session.writeFile(mission.editableFile.path, editor.value).then(() => runCommand(`sbatch ${scriptName}`))
+      } else if (action === 'reset-machine') {
+        previewPath = null
+        void session.resetMachine().then(() => {
+          transcript.innerHTML = `<div class="sb-banner-note">Session reset (Slurm queue, loaded modules, and /scratch cleared; your files were preserved).</div>`
+          return refreshUi()
+        })
+      } else if (action === 'reset-all') {
+        previewPath = null
+        void session.resetAll().then(() => {
+          transcript.innerHTML = `<div class="sb-banner-note">Playground reset to clean starter files.</div>`
+          return refreshUi()
+        })
+      } else if (action === 'revert-script' && mission && editor && syncStatus) {
+        void session.revertEditableFile().then(async () => {
+          editor.value = (await session.readFile(mission.editableFile.path)) ?? mission.editableFile.initialContent
+          syncStatus.textContent = `Reverted ${mission.editableFile.path} to starter`
+          await refreshUi()
+        })
+      }
+    },
+    listenerOpts,
+  )
 
   await refreshUi()
 
@@ -612,6 +646,7 @@ export async function mountSandbox(
     session,
     runCommand,
     dispose() {
+      uiAbort.abort()
       mountedTedit?.destroy()
       unsubscribe()
       root.innerHTML = ''
