@@ -1,0 +1,755 @@
+import { defineCommand } from 'just-bash/browser'
+import type { BashExecResult, Command, InMemoryFs } from 'just-bash/browser'
+import { BASE_SYSTEM_PATH, parseLoadedModules } from './lmod.ts'
+import type { ClusterProfile, NodeSpec, PartitionSpec, SlurmJob } from './types.ts'
+
+export interface BatchExecInput {
+  readonly scriptBody: string
+  readonly scriptArgs: readonly string[]
+  readonly cwd: string
+  readonly env: Record<string, string>
+}
+
+export interface SlurmSchedulerOptions {
+  readonly profile: ClusterProfile
+  readonly fs: InMemoryFs
+  readonly pendingDelayMs?: number
+  readonly runDelayMs?: number
+  readonly firstJobId?: number
+  readonly executeOnCompute: (input: BatchExecInput) => Promise<BashExecResult>
+  readonly onStateChange?: () => void
+  readonly onCommandInspect?: (command: string) => void
+}
+
+interface ParsedBatchRequest {
+  partition?: string
+  nodes: number
+  cpusPerTask: number
+  gpusPerNode: number
+  memoryMiB?: number
+  timeLimit: string
+  jobName?: string
+  outputPattern?: string
+  errorPattern?: string
+  chdir?: string
+  exportAll: boolean
+}
+
+function parseMemoryMiB(raw: string): number | null {
+  const match = /^(\d+)\s*([kmgKMG]?)[bB]?$/.exec(raw.trim())
+  if (!match) return null
+  const amount = Number.parseInt(match[1]!, 10)
+  const unit = (match[2] || 'M').toUpperCase()
+  if (unit === 'K') return Math.max(1, Math.round(amount / 1024))
+  if (unit === 'G') return amount * 1024
+  return amount
+}
+
+function parseGresGpus(raw: string): number | null {
+  // Matches gpu:1, gpu:a30:2, gpu
+  const parts = raw.split(':')
+  if (parts[0] !== 'gpu') return null
+  const last = parts.at(-1)!
+  if (last === 'gpu') return 1
+  const n = Number.parseInt(last, 10)
+  return Number.isFinite(n) && n >= 0 ? n : null
+}
+
+function applyFlags(tokens: readonly string[], target: ParsedBatchRequest): { rest: string[]; error?: string } {
+  const rest: string[] = []
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]!
+    const next = () => tokens[++i]
+
+    if (t === '--') {
+      rest.push(...tokens.slice(i + 1))
+      break
+    }
+    if (t === '-p' || t === '--partition') {
+      const v = next()
+      if (!v) return { rest, error: `${t} requires a partition name` }
+      target.partition = v
+    } else if (t.startsWith('--partition=')) {
+      target.partition = t.slice('--partition='.length)
+    } else if (t === '-N' || t === '--nodes') {
+      const v = Number.parseInt(next() ?? '', 10)
+      if (!Number.isFinite(v) || v < 1) return { rest, error: 'invalid --nodes count' }
+      target.nodes = v
+    } else if (t.startsWith('--nodes=')) {
+      const v = Number.parseInt(t.slice('--nodes='.length), 10)
+      if (!Number.isFinite(v) || v < 1) return { rest, error: 'invalid --nodes count' }
+      target.nodes = v
+    } else if (t === '-c' || t === '--cpus-per-task') {
+      const v = Number.parseInt(next() ?? '', 10)
+      if (!Number.isFinite(v) || v < 1) return { rest, error: 'invalid --cpus-per-task count' }
+      target.cpusPerTask = v
+    } else if (t.startsWith('--cpus-per-task=')) {
+      const v = Number.parseInt(t.slice('--cpus-per-task='.length), 10)
+      if (!Number.isFinite(v) || v < 1) return { rest, error: 'invalid --cpus-per-task count' }
+      target.cpusPerTask = v
+    } else if (t === '-G' || t === '--gpus' || t === '--gpus-per-node') {
+      const v = Number.parseInt(next() ?? '', 10)
+      if (!Number.isFinite(v) || v < 0) return { rest, error: `invalid ${t} count` }
+      target.gpusPerNode = v
+    } else if (t.startsWith('--gpus-per-node=')) {
+      const v = Number.parseInt(t.slice('--gpus-per-node='.length), 10)
+      if (!Number.isFinite(v) || v < 0) return { rest, error: 'invalid --gpus-per-node count' }
+      target.gpusPerNode = v
+    } else if (t.startsWith('--gpus=')) {
+      const v = Number.parseInt(t.slice('--gpus='.length), 10)
+      if (!Number.isFinite(v) || v < 0) return { rest, error: 'invalid --gpus count' }
+      target.gpusPerNode = v
+    } else if (t.startsWith('--gres=')) {
+      const g = parseGresGpus(t.slice('--gres='.length))
+      if (g === null) return { rest, error: `unsupported --gres specification "${t}"` }
+      target.gpusPerNode = g
+    } else if (t === '--gres') {
+      const g = parseGresGpus(next() ?? '')
+      if (g === null) return { rest, error: 'unsupported --gres specification' }
+      target.gpusPerNode = g
+    } else if (t === '--mem') {
+      const m = parseMemoryMiB(next() ?? '')
+      if (m === null) return { rest, error: 'invalid --mem specification' }
+      target.memoryMiB = m
+    } else if (t.startsWith('--mem=')) {
+      const m = parseMemoryMiB(t.slice('--mem='.length))
+      if (m === null) return { rest, error: 'invalid --mem specification' }
+      target.memoryMiB = m
+    } else if (t === '-t' || t === '--time') {
+      const v = next()
+      if (!v) return { rest, error: '--time requires a value' }
+      target.timeLimit = v
+    } else if (t.startsWith('--time=')) {
+      target.timeLimit = t.slice('--time='.length)
+    } else if (t === '-J' || t === '--job-name') {
+      const v = next()
+      if (!v) return { rest, error: '--job-name requires a value' }
+      target.jobName = v
+    } else if (t.startsWith('--job-name=')) {
+      target.jobName = t.slice('--job-name='.length)
+    } else if (t === '-o' || t === '--output') {
+      const v = next()
+      if (!v) return { rest, error: '--output requires a path' }
+      target.outputPattern = v
+    } else if (t.startsWith('--output=')) {
+      target.outputPattern = t.slice('--output='.length)
+    } else if (t === '-e' || t === '--error') {
+      const v = next()
+      if (!v) return { rest, error: '--error requires a path' }
+      target.errorPattern = v
+    } else if (t.startsWith('--error=')) {
+      target.errorPattern = t.slice('--error='.length)
+    } else if (t === '-D' || t === '--chdir') {
+      const v = next()
+      if (!v) return { rest, error: '--chdir requires a directory' }
+      target.chdir = v
+    } else if (t.startsWith('--chdir=')) {
+      target.chdir = t.slice('--chdir='.length)
+    } else if (t.startsWith('--export=')) {
+      target.exportAll = t.slice('--export='.length).toUpperCase() === 'ALL'
+    } else if (t.startsWith('-') && rest.length === 0) {
+      return { rest, error: `unrecognized option "${t}"` }
+    } else {
+      rest.push(...tokens.slice(i))
+      break
+    }
+  }
+  return { rest }
+}
+
+function tokenizeDirectiveLine(line: string): string[] {
+  const matches = line.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? []
+  return matches.map(token => token.replace(/^['"]|['"]$/g, ''))
+}
+
+function extractSbatchDirectives(script: string): { directives: string[][]; hasShebang: boolean } {
+  const lines = script.split(/\r?\n/)
+  const hasShebang = Boolean(lines[0]?.startsWith('#!'))
+  const directives: string[][] = []
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim()
+    if (i === 0 && trimmed.startsWith('#!')) continue
+    if (!trimmed) continue
+    if (trimmed.startsWith('#SBATCH')) {
+      const body = trimmed.slice('#SBATCH'.length).trim()
+      if (body) directives.push(tokenizeDirectiveLine(body))
+      continue
+    }
+    if (trimmed.startsWith('#')) continue
+    break
+  }
+  return { directives, hasShebang }
+}
+
+function expandSlurmPathPattern(
+  pattern: string,
+  workDir: string,
+  fs: InMemoryFs,
+  vars: { jobId: number; jobName: string; node: string; user: string },
+): string {
+  const expanded = pattern
+    .replace(/%j/g, String(vars.jobId))
+    .replace(/%x/g, vars.jobName)
+    .replace(/%N/g, vars.node)
+    .replace(/%u/g, vars.user)
+  return fs.resolvePath(workDir, expanded)
+}
+
+function basename(path: string): string {
+  const idx = path.lastIndexOf('/')
+  return idx >= 0 ? path.slice(idx + 1) : path
+}
+
+function dirname(path: string): string {
+  const idx = path.lastIndexOf('/')
+  return idx <= 0 ? '/' : path.slice(0, idx)
+}
+
+export class SlurmScheduler {
+  readonly jobs: SlurmJob[] = []
+  private nextJobId: number
+  private readonly inFlight = new Set<Promise<void>>()
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>()
+  private readonly cancelledIds = new Set<number>()
+  private readonly opts: SlurmSchedulerOptions
+
+  constructor(opts: SlurmSchedulerOptions) {
+    this.opts = opts
+    this.nextJobId = opts.firstJobId ?? 1405015
+  }
+
+  private defaultPartition(): PartitionSpec {
+    return this.opts.profile.partitions.find(p => p.default) ?? this.opts.profile.partitions[0]!
+  }
+
+  private resolveAllocation(
+    partitionName: string,
+    nodesCount: number,
+    cpusPerTask: number,
+    gpusPerNode: number,
+    memoryMiB?: number,
+  ): { partition: PartitionSpec; node: NodeSpec; memMiB: number } | { error: string } {
+    const partition = this.opts.profile.partitions.find(p => p.name === partitionName)
+    if (!partition) {
+      return {
+        error: `invalid partition specified: ${partitionName} (available: ${this.opts.profile.partitions.map(p => p.name).join(', ')})`,
+      }
+    }
+    if (nodesCount > partition.nodes.length) {
+      return {
+        error: `Requested node count (${nodesCount}) exceeds partition "${partition.name}" capacity (${partition.nodes.length})`,
+      }
+    }
+    const candidateNodes = partition.nodes
+      .map(n => this.opts.profile.nodes.find(spec => spec.name === n))
+      .filter((n): n is NodeSpec => Boolean(n))
+    const node = candidateNodes.find(n => n.state !== 'down') ?? candidateNodes[0]
+    if (!node) {
+      return { error: `No nodes available in partition "${partition.name}"` }
+    }
+    const maxCpus = node.sockets * node.coresPerSocket
+    if (cpusPerTask > maxCpus) {
+      return {
+        error: `Requested --cpus-per-task=${cpusPerTask} exceeds ${node.name} capacity (${maxCpus} CPUs)`,
+      }
+    }
+    const maxGpus = node.gpu?.count ?? 0
+    if (gpusPerNode > maxGpus) {
+      return {
+        error: `Requested --gpus-per-node=${gpusPerNode} unavailable in partition "${partition.name}" (${node.name} has ${maxGpus} GPUs)`,
+      }
+    }
+    const resolvedMem = memoryMiB ?? Math.min(16384, node.memoryMiB)
+    if (resolvedMem > node.memoryMiB) {
+      return {
+        error: `Requested --mem=${resolvedMem}M exceeds ${node.name} memory (${node.memoryMiB}M)`,
+      }
+    }
+    return { partition, node, memMiB: resolvedMem }
+  }
+
+  private waitDelay(ms: number): Promise<void> {
+    if (ms <= 0) return Promise.resolve()
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        this.timers.delete(timer)
+        resolve()
+      }, ms)
+      this.timers.add(timer)
+    })
+  }
+
+  async flushJobs(): Promise<void> {
+    while (this.inFlight.size > 0) {
+      await Promise.all([...this.inFlight])
+    }
+  }
+
+  reset(): void {
+    for (const timer of this.timers) clearTimeout(timer)
+    this.timers.clear()
+    this.cancelledIds.clear()
+    this.jobs.length = 0
+  }
+
+  private scheduleJobExecution(
+    job: SlurmJob,
+    scriptContent: string,
+    scriptArgs: readonly string[],
+    callerEnv: ReadonlyMap<string, string>,
+    exportAll: boolean,
+  ): void {
+    const task = (async () => {
+      const pendingMs = this.opts.pendingDelayMs ?? 350
+      const runMs = this.opts.runDelayMs ?? 550
+
+      await this.waitDelay(pendingMs)
+      if (this.cancelledIds.has(job.id)) return
+
+      job.state = 'R'
+      job.reason = 'None'
+      this.opts.onStateChange?.()
+
+      const visibleGpus = Array.from({ length: job.gpusPerNode }, (_, idx) => String(idx)).join(',')
+      const baseEnv: Record<string, string> = {
+        HOME: this.opts.profile.homeDir,
+        USER: this.opts.profile.user,
+        LOGNAME: this.opts.profile.user,
+        SHELL: '/bin/bash',
+        PATH: BASE_SYSTEM_PATH,
+        HOSTNAME: job.nodelist,
+        PWD: job.workDir,
+        SCRATCH: this.opts.profile.scratchDir,
+        SLURM_CLUSTER_NAME: this.opts.profile.id,
+        SLURM_JOB_ID: String(job.id),
+        SLURM_JOBID: String(job.id),
+        SLURM_JOB_NAME: job.name,
+        SLURM_JOB_PARTITION: job.partition,
+        SLURM_JOB_NODELIST: job.nodelist,
+        SLURM_NODELIST: job.nodelist,
+        SLURM_NNODES: String(job.nodes),
+        SLURM_CPUS_PER_TASK: String(job.cpusPerTask),
+        SLURM_MEM_PER_NODE: String(job.memoryMiB),
+        SLURM_SUBMIT_DIR: job.workDir,
+        SLURM_GPUS_ON_NODE: String(job.gpusPerNode),
+        CUDA_VISIBLE_DEVICES: visibleGpus,
+      }
+
+      if (exportAll) {
+        for (const [k, v] of callerEnv.entries()) {
+          if (k !== '?' && !(k in baseEnv)) baseEnv[k] = v
+        }
+        if (callerEnv.has('PATH')) baseEnv.PATH = callerEnv.get('PATH')!
+      }
+
+      // Check that output parent directory exists before running, mirroring slurmstepd
+      const outDir = dirname(job.stdoutPath)
+      const errDir = dirname(job.stderrPath)
+      const outDirExists = await this.opts.fs.exists(outDir)
+      const errDirExists = await this.opts.fs.exists(errDir)
+      if (!outDirExists || !errDirExists) {
+        const missingDir = !outDirExists ? outDir : errDir
+        job.state = 'F'
+        job.exitCode = 1
+        job.elapsedSeconds = 1
+        job.reason = `MissingOutputDir(${missingDir})`
+        this.opts.onStateChange?.()
+        return
+      }
+
+      await this.waitDelay(runMs)
+      if (this.cancelledIds.has(job.id)) return
+
+      const result = await this.opts.executeOnCompute({
+        scriptBody: scriptContent,
+        scriptArgs,
+        cwd: job.workDir,
+        env: baseEnv,
+      })
+
+      if (this.cancelledIds.has(job.id)) return
+
+      if (job.stdoutPath === job.stderrPath) {
+        await this.opts.fs.writeFile(job.stdoutPath, `${result.stdout}${result.stderr}`)
+      } else {
+        await this.opts.fs.writeFile(job.stdoutPath, result.stdout)
+        await this.opts.fs.writeFile(job.stderrPath, result.stderr)
+      }
+
+      job.exitCode = result.exitCode
+      job.elapsedSeconds = Math.max(1, Math.round((pendingMs + runMs) / 1000) || 2)
+      job.loadedModulesAtFinish = parseLoadedModules(result.env)
+      job.state = result.exitCode === 0 ? 'CD' : 'F'
+      job.reason = result.exitCode === 0 ? 'None' : 'NonZeroExitCode'
+      this.opts.onStateChange?.()
+    })()
+
+    this.inFlight.add(task)
+    void task.finally(() => {
+      this.inFlight.delete(task)
+    })
+  }
+
+  createCommands(): Command[] {
+    const sinfoCmd = defineCommand('sinfo', async (args) => {
+      this.opts.onCommandInspect?.('sinfo')
+      const longNode = args.includes('-N') || args.includes('-l')
+      if (longNode) {
+        const lines = [
+          'NODELIST   NODES PARTITION       STATE CPUS    MEMORY GRES',
+          ...this.opts.profile.nodes
+            .filter(n => n.role === 'compute')
+            .map(n => {
+              const cpus = n.sockets * n.coresPerSocket
+              const gres = n.gpu ? `gpu:${n.gpu.model.includes('4090') ? '4090d' : 'a30'}:${n.gpu.count}` : '(null)'
+              return `${n.name.padEnd(10)} ${'1'.padStart(5)} ${(n.partition ?? '-').padEnd(15)} ${(n.state ?? 'idle').padEnd(5)} ${String(cpus).padStart(4)} ${String(n.memoryMiB).padStart(9)} ${gres}`
+            }),
+          '',
+        ]
+        return { stdout: lines.join('\n'), stderr: '', exitCode: 0 }
+      }
+
+      const lines = [
+        'PARTITION  AVAIL  TIMELIMIT  NODES  STATE NODELIST',
+        ...this.opts.profile.partitions.map(p => {
+          const mark = p.default ? `${p.name}*` : p.name
+          const hrs = Math.floor(p.maxTimeMinutes / 60)
+          const limit = hrs >= 24 ? `${Math.floor(hrs / 24)}-${String(hrs % 24).padStart(2, '0')}:00:00` : `${String(hrs).padStart(2, '0')}:00:00`
+          const nodelist = p.nodes.length > 1
+            ? `${p.nodes[0]!.replace(/\d+$/, '')}[${p.nodes.map(n => /\d+$/.exec(n)?.[0] ?? n).join(',')}]`
+            : p.nodes[0]!
+          return `${mark.padEnd(10)} ${'up'.padEnd(6)} ${limit.padStart(9)}  ${String(p.nodes.length).padStart(5)}   idle ${nodelist}`
+        }),
+        '',
+      ]
+      return { stdout: lines.join('\n'), stderr: '', exitCode: 0 }
+    })
+
+    const squeueCmd = defineCommand('squeue', async (args) => {
+      this.opts.onCommandInspect?.('squeue')
+      if (args.includes('--help') || args.includes('-h')) {
+        return {
+          stdout: 'Usage: squeue [-u user] [-j jobid]\nShows queued (PD) and running (R) jobs. Use "sacct" for completed jobs.\n',
+          stderr: '',
+          exitCode: 0,
+        }
+      }
+      const active = this.jobs.filter(j => j.state === 'PD' || j.state === 'R')
+      const lines = [
+        '             JOBID PARTITION     NAME     USER ST       TIME  NODES NODELIST(REASON)',
+        ...active.map(j => {
+          const timeStr = j.state === 'PD' ? '0:00' : `0:${String(Math.max(1, j.elapsedSeconds)).padStart(2, '0')}`
+          const tail = j.state === 'PD' ? `(${j.reason})` : j.nodelist
+          return `${String(j.id).padStart(18)} ${j.partition.padStart(9)} ${j.name.slice(0, 8).padStart(8)} ${j.user.padStart(8)} ${j.state.padStart(2)} ${timeStr.padStart(10)} ${String(j.nodes).padStart(6)} ${tail}`
+        }),
+        '',
+      ]
+      return { stdout: lines.join('\n'), stderr: '', exitCode: 0 }
+    })
+
+    const sacctCmd = defineCommand('sacct', async () => {
+      this.opts.onCommandInspect?.('sacct')
+      const stateName: Record<SlurmJob['state'], string> = {
+        PD: 'PENDING',
+        R: 'RUNNING',
+        CD: 'COMPLETED',
+        F: 'FAILED',
+        CA: 'CANCELLED',
+      }
+      const lines = [
+        'JobID           JobName  Partition  AllocGPUS      State ExitCode',
+        '------------ ---------- ---------- ---------- ---------- --------',
+        ...this.jobs.map(j =>
+          `${String(j.id).padEnd(12)} ${j.name.slice(0, 10).padEnd(10)} ${j.partition.padEnd(10)} ${String(j.gpusPerNode * j.nodes).padStart(10)} ${stateName[j.state].padEnd(10)} ${`${j.exitCode}:0`.padStart(8)}`,
+        ),
+        '',
+      ]
+      return { stdout: lines.join('\n'), stderr: '', exitCode: 0 }
+    })
+
+    const scancelCmd = defineCommand('scancel', async (args) => {
+      if (!args.length) {
+        return { stdout: '', stderr: 'scancel: error: Specify a job ID or -u <user>\n', exitCode: 1 }
+      }
+      if (args.includes('-u') || args.includes('--me')) {
+        for (const job of this.jobs) {
+          if (job.state === 'PD' || job.state === 'R') {
+            this.cancelledIds.add(job.id)
+            job.state = 'CA'
+            job.reason = 'CancelledByUser'
+          }
+        }
+        this.opts.onStateChange?.()
+        return { stdout: '', stderr: '', exitCode: 0 }
+      }
+      for (const raw of args) {
+        const id = Number.parseInt(raw, 10)
+        const job = this.jobs.find(j => j.id === id)
+        if (!job) {
+          return { stdout: '', stderr: `scancel: error: Kill job error on job id ${raw}: Invalid job id specified\n`, exitCode: 1 }
+        }
+        if (job.state === 'PD' || job.state === 'R') {
+          this.cancelledIds.add(job.id)
+          job.state = 'CA'
+          job.reason = 'CancelledByUser'
+        }
+      }
+      this.opts.onStateChange?.()
+      return { stdout: '', stderr: '', exitCode: 0 }
+    })
+
+    const scontrolCmd = defineCommand('scontrol', async (args) => {
+      this.opts.onCommandInspect?.('scontrol')
+      if (args[0] === 'show' && args[1] === 'job') {
+        const targetId = args[2] ? Number.parseInt(args[2], 10) : undefined
+        const matching = targetId !== undefined ? this.jobs.filter(j => j.id === targetId) : this.jobs
+        if (!matching.length) {
+          return { stdout: '', stderr: 'slurm_load_jobs error: Invalid job id specified\n', exitCode: 1 }
+        }
+        const blocks = matching.map(j => [
+          `JobId=${j.id} JobName=${j.name}`,
+          `   UserId=${j.user}(1000) JobState=${j.state} Reason=${j.reason}`,
+          `   Partition=${j.partition} NodeList=${j.nodelist}`,
+          `   NumNodes=${j.nodes} NumCPUs=${j.cpusPerTask} TresPerNode=${j.gpusPerNode > 0 ? `gres:gpu:${j.gpusPerNode}` : 'cpu'}`,
+          `   WorkDir=${j.workDir}`,
+          `   Command=${j.scriptPath}`,
+          `   StdOut=${j.stdoutPath}`,
+          `   StdErr=${j.stderrPath}`,
+          `   ExitCode=${j.exitCode}:0`,
+        ].join('\n'))
+        return { stdout: `${blocks.join('\n\n')}\n`, stderr: '', exitCode: 0 }
+      }
+
+      if (args[0] === 'show' && args[1] === 'node') {
+        const target = args[2]
+        const nodes = target ? this.opts.profile.nodes.filter(n => n.name === target) : this.opts.profile.nodes
+        if (!nodes.length) {
+          return { stdout: '', stderr: `Node ${target} not found\n`, exitCode: 1 }
+        }
+        const blocks = nodes.map(n => [
+          `NodeName=${n.name} Arch=x86_64 CoresPerSocket=${n.coresPerSocket} Sockets=${n.sockets}`,
+          `   RealMemory=${n.memoryMiB} State=${(n.state ?? 'idle').toUpperCase()}`,
+          `   Partitions=${n.partition ?? '(login-only)'} Gres=${n.gpu ? `gpu:${n.gpu.count}(${n.gpu.model})` : '(null)'}`,
+        ].join('\n'))
+        return { stdout: `${blocks.join('\n\n')}\n`, stderr: '', exitCode: 0 }
+      }
+
+      return {
+        stdout: 'Usage: scontrol show job [jobid] | scontrol show node [nodename]\n',
+        stderr: '',
+        exitCode: 0,
+      }
+    })
+
+    const sbatchCmd = defineCommand('sbatch', async (args, ctx) => {
+      if (!args.length || args.includes('--help') || args.includes('-h')) {
+        return {
+          stdout: [
+            'Usage: sbatch [options] <script.sh> [script-args...]',
+            'Common options:',
+            '  -p, --partition=<name>       Target partition (default: gpu-a30)',
+            '  --gpus-per-node=<count>      GPUs requested per node',
+            '  -c, --cpus-per-task=<count>  CPUs per task (default: 1)',
+            '  --mem=<MB|GB>                Memory limit (e.g. 16G)',
+            '  -t, --time=<HH:MM:SS>        Walltime limit',
+            '  -J, --job-name=<name>        Job label in queue',
+            '  -o, --output=<path>          Stdout file (%j = jobid, %x = name)',
+            '  -e, --error=<path>           Stderr file (defaults to --output)',
+            '',
+          ].join('\n'),
+          stderr: '',
+          exitCode: args.length ? 0 : 1,
+        }
+      }
+
+      const cliReq: ParsedBatchRequest = {
+        nodes: 1,
+        cpusPerTask: 1,
+        gpusPerNode: 0,
+        timeLimit: '00:15:00',
+        exportAll: false,
+      }
+
+      // First scan CLI options to locate the script path
+      const cliProbe = applyFlags(args, { ...cliReq })
+      if (cliProbe.error) {
+        return { stdout: '', stderr: `sbatch: error: ${cliProbe.error}\n`, exitCode: 1 }
+      }
+      const scriptArg = cliProbe.rest[0]
+      const scriptArgs = cliProbe.rest.slice(1)
+      if (!scriptArg) {
+        return { stdout: '', stderr: 'sbatch: error: No batch script specified\n', exitCode: 1 }
+      }
+
+      const scriptPath = this.opts.fs.resolvePath(ctx.cwd, scriptArg)
+      const exists = await this.opts.fs.exists(scriptPath)
+      if (!exists) {
+        return {
+          stdout: '',
+          stderr: `sbatch: error: Unable to open file ${scriptArg}: No such file or directory\n`,
+          exitCode: 1,
+        }
+      }
+
+      const scriptContent = await this.opts.fs.readFile(scriptPath)
+      const { directives, hasShebang } = extractSbatchDirectives(scriptContent)
+      if (!hasShebang) {
+        return {
+          stdout: '',
+          stderr: 'sbatch: error: This does not look like a batch script. The first line must start with #! followed by the path to an interpreter (e.g. #!/bin/bash).\n',
+          exitCode: 1,
+        }
+      }
+
+      // Apply #SBATCH directives first, then CLI flags so CLI overrides script headers
+      const merged: ParsedBatchRequest = {
+        nodes: 1,
+        cpusPerTask: 1,
+        gpusPerNode: 0,
+        timeLimit: '00:15:00',
+        exportAll: false,
+      }
+      for (const directiveTokens of directives) {
+        const res = applyFlags(directiveTokens, merged)
+        if (res.error) {
+          return { stdout: '', stderr: `sbatch: error: in #SBATCH directive: ${res.error}\n`, exitCode: 1 }
+        }
+      }
+      applyFlags(args, merged)
+
+      const partitionName = merged.partition ?? this.defaultPartition().name
+      const alloc = this.resolveAllocation(
+        partitionName,
+        merged.nodes,
+        merged.cpusPerTask,
+        merged.gpusPerNode,
+        merged.memoryMiB,
+      )
+      if ('error' in alloc) {
+        return {
+          stdout: '',
+          stderr: `sbatch: error: Batch job submission failed: ${alloc.error}\n`,
+          exitCode: 1,
+        }
+      }
+
+      const workDir = merged.chdir ? this.opts.fs.resolvePath(ctx.cwd, merged.chdir) : ctx.cwd
+      const outDirHint = merged.outputPattern ? dirname(expandSlurmPathPattern(merged.outputPattern, workDir, this.opts.fs, {
+        jobId: this.nextJobId,
+        jobName: merged.jobName ?? basename(scriptPath),
+        node: alloc.node.name,
+        user: this.opts.profile.user,
+      })) : workDir
+
+      const jobId = this.nextJobId++
+      const jobName = merged.jobName ?? basename(scriptPath)
+      const patternVars = {
+        jobId,
+        jobName,
+        node: alloc.node.name,
+        user: this.opts.profile.user,
+      }
+      const stdoutPath = expandSlurmPathPattern(merged.outputPattern ?? 'slurm-%j.out', workDir, this.opts.fs, patternVars)
+      const stderrPath = merged.errorPattern
+        ? expandSlurmPathPattern(merged.errorPattern, workDir, this.opts.fs, patternVars)
+        : stdoutPath
+
+      const job: SlurmJob = {
+        id: jobId,
+        name: jobName,
+        user: this.opts.profile.user,
+        partition: alloc.partition.name,
+        nodes: merged.nodes,
+        cpusPerTask: merged.cpusPerTask,
+        gpusPerNode: merged.gpusPerNode,
+        memoryMiB: alloc.memMiB,
+        timeLimit: merged.timeLimit,
+        scriptPath,
+        workDir,
+        stdoutPath,
+        stderrPath,
+        submittedAtMs: Date.now(),
+        state: 'PD',
+        reason: 'Priority',
+        nodelist: alloc.node.name,
+        exitCode: 0,
+        elapsedSeconds: 0,
+      }
+
+      this.jobs.push(job)
+      this.opts.onStateChange?.()
+      this.scheduleJobExecution(job, scriptContent, scriptArgs, ctx.env, merged.exportAll)
+
+      const outDirExists = await this.opts.fs.exists(outDirHint)
+      const warn = !outDirExists
+        ? `sbatch: warning: Output directory "${outDirHint}" does not exist yet — create it with "mkdir -p ${outDirHint}" or the job will fail to write logs.\n`
+        : ''
+
+      return {
+        stdout: `Submitted batch job ${jobId}\n`,
+        stderr: warn,
+        exitCode: 0,
+      }
+    })
+
+    const srunCmd = defineCommand('srun', async (args, ctx) => {
+      this.opts.onCommandInspect?.('srun')
+      if (!args.length || args.includes('--help') || args.includes('-h')) {
+        return {
+          stdout: 'Usage: srun [options] <command> [args...]\nExample: srun --partition=gpu-a30 --gpus-per-node=1 nvidia-smi\n',
+          stderr: '',
+          exitCode: args.length ? 0 : 1,
+        }
+      }
+      const req: ParsedBatchRequest = {
+        nodes: 1,
+        cpusPerTask: 1,
+        gpusPerNode: 0,
+        timeLimit: '00:05:00',
+        exportAll: true,
+      }
+      // Strip --pty if user types interactive srun habit
+      const filteredArgs = args.filter(a => a !== '--pty')
+      const parsed = applyFlags(filteredArgs, req)
+      if (parsed.error) {
+        return { stdout: '', stderr: `srun: error: ${parsed.error}\n`, exitCode: 1 }
+      }
+      if (!parsed.rest.length) {
+        return { stdout: '', stderr: 'srun: error: Missing command to execute on compute node\n', exitCode: 1 }
+      }
+
+      const partitionName = req.partition ?? this.defaultPartition().name
+      const alloc = this.resolveAllocation(partitionName, req.nodes, req.cpusPerTask, req.gpusPerNode, req.memoryMiB)
+      if ('error' in alloc) {
+        return { stdout: '', stderr: `srun: error: Unable to allocate resources: ${alloc.error}\n`, exitCode: 1 }
+      }
+
+      const visibleGpus = Array.from({ length: req.gpusPerNode }, (_, idx) => String(idx)).join(',')
+      const env: Record<string, string> = {}
+      for (const [k, v] of ctx.env.entries()) {
+        if (k !== '?') env[k] = v
+      }
+      env.HOSTNAME = alloc.node.name
+      env.SLURM_JOB_PARTITION = alloc.partition.name
+      env.SLURM_JOB_NODELIST = alloc.node.name
+      env.SLURM_CPUS_PER_TASK = String(req.cpusPerTask)
+      env.SLURM_GPUS_ON_NODE = String(req.gpusPerNode)
+      env.CUDA_VISIBLE_DEVICES = visibleGpus
+
+      const quotedCmd = parsed.rest.map(t => `'${t.replace(/'/g, `'\\''`)}'`).join(' ')
+      const res = await this.opts.executeOnCompute({
+        scriptBody: quotedCmd,
+        scriptArgs: [],
+        cwd: ctx.cwd,
+        env,
+      })
+      return {
+        stdout: res.stdout,
+        stderr: res.stderr,
+        exitCode: res.exitCode,
+      }
+    })
+
+    return [sinfoCmd, squeueCmd, sacctCmd, scancelCmd, scontrolCmd, sbatchCmd, srunCmd]
+  }
+}

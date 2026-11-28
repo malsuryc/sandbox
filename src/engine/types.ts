@@ -1,0 +1,196 @@
+export interface GpuSpec {
+  readonly model: string
+  readonly memoryMiB: number
+  readonly count: number
+}
+
+export interface NodeSpec {
+  readonly name: string
+  readonly role: 'login' | 'compute'
+  readonly partition?: string
+  readonly cpuModel: string
+  readonly sockets: number
+  readonly coresPerSocket: number
+  readonly memoryMiB: number
+  readonly gpu?: GpuSpec
+  readonly state?: 'idle' | 'mix' | 'alloc' | 'down'
+}
+
+export interface PartitionSpec {
+  readonly name: string
+  readonly default?: boolean
+  readonly maxTimeMinutes: number
+  readonly nodes: readonly string[]
+  readonly summary: string
+}
+
+export interface ModuleExecutableSpec {
+  readonly name: string
+  readonly script: string
+}
+
+export interface ModuleSpec {
+  readonly id: string
+  readonly family: string
+  readonly version: string
+  readonly default?: boolean
+  readonly summary: string
+  readonly prefix: string
+  readonly prependPath?: readonly string[]
+  readonly prependLdLibraryPath?: readonly string[]
+  readonly setenv?: Readonly<Record<string, string>>
+  readonly prerequisites?: readonly string[]
+  readonly executables?: readonly ModuleExecutableSpec[]
+}
+
+export interface MountSpec {
+  readonly path: string
+  readonly label: string
+  readonly quotaSummary: string
+  readonly retentionSummary: string
+}
+
+export interface ProcessSpec {
+  pid: number
+  user: string
+  cpu: number
+  memoryMiB: number
+  command: string
+}
+
+export interface ClusterProfile {
+  readonly id: string
+  readonly name: string
+  readonly loginHost: string
+  readonly user: string
+  readonly homeDir: string
+  readonly scratchDir: string
+  readonly mounts: readonly MountSpec[]
+  readonly nodes: readonly NodeSpec[]
+  readonly partitions: readonly PartitionSpec[]
+  readonly modules: readonly ModuleSpec[]
+  readonly initialProcesses?: readonly ProcessSpec[]
+}
+
+export type SlurmJobState = 'PD' | 'R' | 'CD' | 'F' | 'CA'
+
+export interface SlurmJob {
+  readonly id: number
+  readonly name: string
+  readonly user: string
+  readonly partition: string
+  readonly nodes: number
+  readonly cpusPerTask: number
+  readonly gpusPerNode: number
+  readonly memoryMiB: number
+  readonly timeLimit: string
+  readonly scriptPath: string
+  readonly workDir: string
+  readonly stdoutPath: string
+  readonly stderrPath: string
+  readonly submittedAtMs: number
+  state: SlurmJobState
+  reason: string
+  nodelist: string
+  exitCode: number
+  elapsedSeconds: number
+  loadedModulesAtFinish?: readonly string[]
+}
+
+/** didact-inspired structured inspector panels so any host UI can render state. */
+export type Panel =
+  | {
+      readonly kind: 'fields'
+      readonly id: string
+      readonly title: string
+      readonly subtitle?: string
+      readonly fields: readonly {
+        readonly key: string
+        readonly value: string
+        readonly sub?: string
+        readonly tone?: 'neutral' | 'good' | 'warn' | 'bad'
+      }[]
+    }
+  | {
+      readonly kind: 'table'
+      readonly id: string
+      readonly title: string
+      readonly subtitle?: string
+      readonly columns: readonly string[]
+      readonly rows: readonly {
+        readonly cells: readonly string[]
+        readonly tone?: 'neutral' | 'good' | 'warn' | 'bad'
+      }[]
+      readonly emptyText: string
+    }
+  | {
+      readonly kind: 'tree'
+      readonly id: string
+      readonly title: string
+      readonly subtitle?: string
+      readonly entries: readonly {
+        readonly path: string
+        readonly kind: 'file' | 'dir'
+        readonly sizeBytes?: number
+      }[]
+    }
+
+export interface CommandResult {
+  readonly command: string
+  readonly stdout: string
+  readonly stderr: string
+  readonly exitCode: number
+  readonly cwd: string
+  readonly env: Readonly<Record<string, string>>
+}
+
+export interface MissionCheckpoint {
+  readonly id: string
+  readonly label: string
+  readonly detail: string
+}
+
+export interface MissionCheckStatus {
+  readonly id: string
+  readonly label: string
+  readonly detail: string
+  readonly passed: boolean
+}
+
+export interface MissionEvaluation {
+  readonly completed: boolean
+  readonly checkpoints: readonly MissionCheckStatus[]
+  readonly summary: string
+}
+
+export interface SandboxInspection {
+  readonly cwd: string
+  readonly env: Readonly<Record<string, string>>
+  readonly loadedModules: readonly string[]
+  readonly jobs: readonly SlurmJob[]
+  readonly commandHistory: readonly string[]
+  readonly processes: readonly ProcessSpec[]
+  fileExists(path: string): Promise<boolean>
+  isDirectory(path: string): Promise<boolean>
+  readFile(path: string): Promise<string | null>
+  listTree(rootPath: string): Promise<readonly { path: string; kind: 'file' | 'dir'; sizeBytes?: number }[]>
+}
+
+export interface MissionSpec {
+  readonly id: string
+  readonly eyebrow: string
+  readonly title: string
+  readonly summary: string
+  readonly objective: string
+  readonly initialCwd: string
+  readonly editableFile: {
+    readonly path: string
+    readonly label: string
+    readonly initialContent: string
+  }
+  readonly seedFiles: Readonly<Record<string, string | { content: string; mode?: number }>>
+  readonly starterCommands: readonly string[]
+  readonly hints: readonly string[]
+  readonly checkpoints: readonly MissionCheckpoint[]
+  evaluate(state: SandboxInspection): Promise<MissionEvaluation>
+}
