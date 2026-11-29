@@ -1268,10 +1268,18 @@ export class SlurmScheduler {
       this.jobs.push(stepJob)
       this.opts.onStateChange?.()
 
+      const isInlineShell =
+        (parsed.rest[0] === 'bash' ||
+          parsed.rest[0] === '/bin/bash' ||
+          parsed.rest[0] === 'sh' ||
+          parsed.rest[0] === '/bin/sh') &&
+        parsed.rest[1] === '-c' &&
+        typeof parsed.rest[2] === 'string'
+
       const quotedCmd = parsed.rest.map(t => `'${t.replace(/'/g, `'\\''`)}'`).join(' ')
       const res = await this.opts.executeOnCompute({
-        scriptBody: quotedCmd,
-        scriptArgs: [],
+        scriptBody: isInlineShell ? parsed.rest[2]! : quotedCmd,
+        scriptArgs: isInlineShell ? parsed.rest.slice(4) : [],
         cwd: workDir,
         env,
       })

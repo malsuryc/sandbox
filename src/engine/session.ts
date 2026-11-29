@@ -1,5 +1,8 @@
 import type { Bash, InMemoryFs } from 'just-bash/browser'
+import type { WorkerFactory } from '../kernels/cpu-runner.ts'
+import type { GpuNavigatorLike } from '../kernels/webgpu-runner.ts'
 import { defineLocalCommand } from './define-cmd.ts'
+import { createGemmBridgeCommand, type GemmBridgeController } from './gemm-bridge.ts'
 import { hpc4Profile } from './hpc4-profile.ts'
 import { BASE_SYSTEM_PATH, createLmodCommand, parseLoadedModules, seedModuleFilesystem } from './lmod.ts'
 import { expandSlurmNodelist, SlurmScheduler } from './slurm.ts'
@@ -31,6 +34,10 @@ export interface SandboxSessionOptions {
   readonly storageKeyPrefix?: string
   /** Set true (default) to allow `nano` / `vim` to open an interactive buffer state. */
   readonly interactiveEditors?: boolean
+  /** Optional WebGPU navigator override for `gemm_bench` GPU WGSL kernels. */
+  readonly gpu?: GpuNavigatorLike | null
+  /** Optional Dedicated Worker factory override for `gemm_bench` Wasm CPU kernels. */
+  readonly kernelWorkerFactory?: WorkerFactory
 }
 
 interface InternalShellFrame {
@@ -60,6 +67,7 @@ const PLAYGROUND_DEFAULT_FILES: Readonly<Record<string, string>> = {
     '  lscpu                                  # Check sockets, NUMA nodes, and L1d/L2/L3 caches',
     '  module avail                           # Inspect pre-installed Spack modules',
     '  sbatch examples/gpu_probe.sbatch       # Submit a batch job to gpu-a30',
+    '  sbatch examples/gemm_roofline.sbatch   # Sweep real Wasm SIMD128 GEMM kernels onto Roofline',
     '  srun -p gpu-a30 -G 1 --pty /bin/bash   # Open an interactive shell on gpu01!',
     '  vim examples/gpu_probe.sbatch          # Edit any file with vim or nano',
     '',
@@ -76,6 +84,23 @@ const PLAYGROUND_DEFAULT_FILES: Readonly<Record<string, string>> = {
     'echo "Running on $(hostname) with GPUs: $CUDA_VISIBLE_DEVICES"',
     'nvidia-smi -L',
     'vec_bench --n 4096',
+    '',
+  ].join('\n'),
+  '/home/cadet/examples/gemm_roofline.sbatch': [
+    '#!/bin/bash',
+    '#SBATCH --job-name=gemm-roofline',
+    '#SBATCH --partition=cpu',
+    '#SBATCH --cpus-per-task=4',
+    '#SBATCH --output=/scratch/cadet/gemm-%j.out',
+    '',
+    'module load gcc/13.2',
+    'OUT_CSV="/scratch/cadet/gemm_roofline.csv"',
+    'gemm_bench --csv-header > "$OUT_CSV"',
+    '',
+    'for k in naive_ijk reordered_ikj tiled_b32 simd128; do',
+    '  gemm_bench --csv --kernel "$k" --n 256 --tile 32 >> "$OUT_CSV"',
+    'done',
+    'cat "$OUT_CSV"',
     '',
   ].join('\n'),
 }
@@ -99,6 +124,7 @@ const COMMON_COMPLETION_COMMANDS = [
   'perf',
   'stream',
   'stencil',
+  'gemm_bench',
   'lscpu',
   'free',
   'hostname',
@@ -145,11 +171,14 @@ export class SandboxSession {
   private fs!: InMemoryFs
   private bash!: Bash
   private slurm!: SlurmScheduler
+  private gemmBridge: GemmBridgeController | null = null
   private frames: InternalShellFrame[] = []
   private activeEditorState: EditorSessionState | null = null
   private readonly customCommands: readonly SandboxCommand[]
   private readonly slurmDelaysMs: { readonly pending?: number; readonly run?: number }
   private readonly storagePrefix: string | null
+  private readonly gpuOverride: GpuNavigatorLike | null | undefined
+  private readonly kernelWorkerFactory?: WorkerFactory
   private readonly listeners = new Set<() => void>()
   readonly history: string[] = []
   readonly commandLog: ExecutedCommandRecord[] = []
@@ -172,6 +201,8 @@ export class SandboxSession {
     this.slurmDelaysMs = options.slurmDelaysMs ?? {}
     this.storagePrefix = options.storageKeyPrefix ?? null
     this.interactiveEditors = options.interactiveEditors ?? true
+    this.gpuOverride = options.gpu
+    this.kernelWorkerFactory = options.kernelWorkerFactory
     this.readyPromise = this.initialize(true)
   }
 
@@ -288,6 +319,8 @@ export class SandboxSession {
   private async initialize(restoreSavedState: boolean): Promise<void> {
     const { Bash, InMemoryFs } = await import('./bash-runtime.ts')
     this.slurm?.reset()
+    this.gemmBridge?.dispose()
+    this.gemmBridge = null
     this.activeEditorState = null
     this.fs = new InMemoryFs()
     this.processes = (this.profile.initialProcesses ?? []).map(p => ({ ...p }))
@@ -504,7 +537,7 @@ export class SandboxSession {
       },
     })
     const slurmCmds = this.slurm.createCommands()
-    const stage1Cmds = createStage1Commands(this.profile, {
+    const stage1Suite = createStage1Commands(this.profile, {
       fs: this.fs,
       benchmarkRuns: this.benchmarkRuns,
       getNodeUsedMemoryMiB: nodeName => {
@@ -518,6 +551,12 @@ export class SandboxSession {
       onBenchmarkRecorded: () => {
         this.notify()
       },
+    })
+    this.gemmBridge = createGemmBridgeCommand(this.profile, {
+      fs: this.fs,
+      workerFactory: this.kernelWorkerFactory,
+      gpu: this.gpuOverride,
+      recordBenchmarkRun: stage1Suite.recordBenchmarkRun,
     })
 
     const startCwd = this.explicitInitialCwd ?? this.mission?.initialCwd ?? this.profile.homeDir
@@ -573,7 +612,15 @@ export class SandboxSession {
       fs: this.fs,
       cwd: startCwd,
       env: baseEnv,
-      customCommands: [lmodCmd, ...sysCmds, ...slurmCmds, ...stage1Cmds, turnDoneCmd, ...wrappedCustom],
+      customCommands: [
+        lmodCmd,
+        ...sysCmds,
+        ...slurmCmds,
+        ...stage1Suite.commands,
+        this.gemmBridge.command,
+        turnDoneCmd,
+        ...wrappedCustom,
+      ],
     })
   }
 
@@ -1006,6 +1053,31 @@ export class SandboxSession {
         '--interleave=all',
       ].filter(f => f.startsWith(current))
     }
+    if (first === 'gemm_bench') {
+      if (tokens.at(-2) === '-k' || tokens.at(-2) === '--kernel') {
+        return [
+          'naive_ijk',
+          'reordered_ikj',
+          'tiled_b32',
+          'simd128',
+          'wgsl_naive',
+          'wgsl_workgroup_tiled',
+          'wgsl_coarsened_4x4',
+        ].filter(k => k.startsWith(current))
+      }
+      if (current.startsWith('-')) {
+        return [
+          '--kernel',
+          '--n',
+          '--tile',
+          '--precision',
+          '--wgsl',
+          '--csv',
+          '--csv-header',
+          '--help',
+        ].filter(f => f.startsWith(current))
+      }
+    }
     if (tokens.at(-2) === '-p' || tokens.at(-2) === '--partition') {
       return this.profile.partitions.map(p => p.name).filter(n => n.startsWith(current))
     }
@@ -1054,6 +1126,13 @@ export class SandboxSession {
     await this.ready()
     if (!this.mission) return null
     return this.mission.evaluate(this.inspectionSnapshot())
+  }
+
+  dispose(): void {
+    this.slurm?.reset()
+    this.gemmBridge?.dispose()
+    this.gemmBridge = null
+    this.listeners.clear()
   }
 
   async panels(): Promise<readonly Panel[]> {

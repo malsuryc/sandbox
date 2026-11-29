@@ -113,7 +113,7 @@ export type RooflineBottleneck =
 
 export interface BenchmarkRunRecord {
   readonly seq: number
-  readonly kernel: 'stream' | 'stencil'
+  readonly kernel: 'stream' | 'stencil' | 'gemm'
   readonly label: string
   readonly host: string
   readonly jobId?: number
@@ -133,7 +133,13 @@ export interface BenchmarkRunRecord {
   readonly bottleneck: RooflineBottleneck
   readonly elapsedSeconds: number
   readonly llcLoadMisses: number
+  readonly l1dLoadMisses?: number
   readonly cacheMissRatePct: number
+  readonly gemmKernelId?: string
+  readonly precision?: 'f64' | 'f32'
+  readonly tileSize?: number
+  readonly frobeniusRelError?: number
+  readonly executionBackend?: 'wasm32-simd128' | 'webgpu-device' | 'webgpu-fallback'
 }
 
 /** didact-inspired structured inspector panels so any host UI can render state. */

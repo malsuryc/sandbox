@@ -138,7 +138,7 @@ export const hpc4Profile: ClusterProfile = {
       family: 'compiler',
       version: '13.2.0',
       default: true,
-      summary: 'GNU Compiler Collection 13.2.0 (C, C++, gfortran)',
+      summary: 'GNU Compiler Collection 13.2.0 + freestanding Wasm SIMD128 gemm_bench',
       prefix: '/opt/spack/gcc-13.2',
       prependPath: ['/opt/spack/gcc-13.2/bin'],
       prependLdLibraryPath: ['/opt/spack/gcc-13.2/lib64'],
@@ -168,6 +168,12 @@ if [ "$1" = "--version" ] || [ "$1" = "-V" ]; then
   exit 0
 fi
 __hpc_compiler_stub g++ 13.2.0 "$@"
+`,
+        },
+        {
+          name: 'gemm_bench',
+          script: `#!/bin/bash
+__hpc_gemm_bench --toolchain gcc-13.2 "$@"
 `,
         },
       ],
@@ -201,6 +207,12 @@ __hpc_compiler_stub nvcc 11.8 "$@"
 __hpc_vec_bench --cuda-release 11.8 "$@"
 `,
         },
+        {
+          name: 'gemm_bench',
+          script: `#!/bin/bash
+__hpc_gemm_bench --toolchain cuda-11.8 "$@"
+`,
+        },
       ],
     },
     {
@@ -208,7 +220,7 @@ __hpc_vec_bench --cuda-release 11.8 "$@"
       family: 'cuda',
       version: '12.8.61',
       default: true,
-      summary: 'NVIDIA CUDA Toolkit 12.8 + vec_bench bandwidth probe',
+      summary: 'NVIDIA CUDA Toolkit 12.8 + vec_bench & WebGPU/Wasm gemm_bench',
       prefix: '/opt/spack/cuda-12.8',
       prependPath: ['/opt/spack/cuda-12.8/bin'],
       prependLdLibraryPath: ['/opt/spack/cuda-12.8/lib64'],
@@ -232,6 +244,12 @@ __hpc_compiler_stub nvcc 12.8 "$@"
           name: 'vec_bench',
           script: `#!/bin/bash
 __hpc_vec_bench --cuda-release 12.8 "$@"
+`,
+        },
+        {
+          name: 'gemm_bench',
+          script: `#!/bin/bash
+__hpc_gemm_bench --toolchain cuda-12.8 "$@"
 `,
         },
       ],

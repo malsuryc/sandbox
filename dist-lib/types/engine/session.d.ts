@@ -1,3 +1,5 @@
+import type { WorkerFactory } from '../kernels/cpu-runner.js';
+import type { GpuNavigatorLike } from '../kernels/webgpu-runner.js';
 import type { BenchmarkRunRecord, ClusterProfile, CommandResult, EditorSessionState, ExecutedCommandRecord, MissionEvaluation, MissionSpec, Panel, ProcessSpec, SandboxCommand, ShellFrameSummary, SlurmJob } from './types.js';
 export interface SandboxSessionOptions {
     readonly profile?: ClusterProfile;
@@ -15,6 +17,10 @@ export interface SandboxSessionOptions {
     readonly storageKeyPrefix?: string;
     /** Set true (default) to allow `nano` / `vim` to open an interactive buffer state. */
     readonly interactiveEditors?: boolean;
+    /** Optional WebGPU navigator override for `gemm_bench` GPU WGSL kernels. */
+    readonly gpu?: GpuNavigatorLike | null;
+    /** Optional Dedicated Worker factory override for `gemm_bench` Wasm CPU kernels. */
+    readonly kernelWorkerFactory?: WorkerFactory;
 }
 export declare class SandboxSession {
     readonly profile: ClusterProfile;
@@ -25,11 +31,14 @@ export declare class SandboxSession {
     private fs;
     private bash;
     private slurm;
+    private gemmBridge;
     private frames;
     private activeEditorState;
     private readonly customCommands;
     private readonly slurmDelaysMs;
     private readonly storagePrefix;
+    private readonly gpuOverride;
+    private readonly kernelWorkerFactory?;
     private readonly listeners;
     readonly history: string[];
     readonly commandLog: ExecutedCommandRecord[];
@@ -81,5 +90,6 @@ export declare class SandboxSession {
     complete(line: string, cursor?: number): Promise<readonly string[]>;
     private inspectionSnapshot;
     evaluateMission(): Promise<MissionEvaluation | null>;
+    dispose(): void;
     panels(): Promise<readonly Panel[]>;
 }

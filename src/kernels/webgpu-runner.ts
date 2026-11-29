@@ -7,6 +7,7 @@ export const GPU_BUFFER_USAGE = {
   COPY_DST: 0x0008,
   UNIFORM: 0x0040,
   STORAGE: 0x0080,
+  QUERY_RESOLVE: 0x0200,
 } as const
 
 export const GPU_MAP_MODE_READ = 0x0001
@@ -43,10 +44,29 @@ export interface GpuComputePassEncoderLike {
   end(): void
 }
 
+export interface GpuQuerySetLike {
+  destroy(): void
+}
+
+export interface GpuComputePassTimestampWritesLike {
+  readonly querySet: GpuQuerySetLike
+  readonly beginningOfPassWriteIndex?: number
+  readonly endOfPassWriteIndex?: number
+}
+
 export interface GpuCommandBufferLike {}
 
 export interface GpuCommandEncoderLike {
-  beginComputePass(): GpuComputePassEncoderLike
+  beginComputePass(descriptor?: {
+    readonly timestampWrites?: GpuComputePassTimestampWritesLike
+  }): GpuComputePassEncoderLike
+  resolveQuerySet?(
+    querySet: GpuQuerySetLike,
+    firstQuery: number,
+    queryCount: number,
+    destination: GpuBufferLike,
+    destinationOffset: number,
+  ): void
   copyBufferToBuffer(
     source: GpuBufferLike,
     sourceOffset: number,
@@ -69,12 +89,14 @@ export interface GpuQueueLike {
 
 export interface GpuDeviceLike {
   readonly queue: GpuQueueLike
+  readonly features?: { has(feature: string): boolean }
   createShaderModule(descriptor: { readonly code: string }): GpuShaderModuleLike
   createBuffer(descriptor: {
     readonly size: number
     readonly usage: number
     readonly mappedAtCreation?: boolean
   }): GpuBufferLike
+  createQuerySet?(descriptor: { readonly type: 'timestamp'; readonly count: number }): GpuQuerySetLike
   createComputePipelineAsync?(descriptor: {
     readonly layout: 'auto'
     readonly compute: { readonly module: GpuShaderModuleLike; readonly entryPoint: string }
@@ -105,8 +127,9 @@ export interface GpuAdapterInfoLike {
 
 export interface GpuAdapterLike {
   readonly info?: GpuAdapterInfoLike
+  readonly features?: { has(feature: string): boolean }
   requestAdapterInfo?(): Promise<GpuAdapterInfoLike>
-  requestDevice(): Promise<GpuDeviceLike>
+  requestDevice(descriptor?: { readonly requiredFeatures?: readonly string[] }): Promise<GpuDeviceLike>
 }
 
 export interface GpuNavigatorLike {
@@ -139,6 +162,7 @@ export interface WebGpuRunOutput {
   readonly samplesMs: readonly number[]
   readonly warmupRuns: number
   readonly shaderCompileMs: number
+  readonly timingSource: 'gpu-timestamp-query' | 'gpu-queue-fence'
   readonly diagnostics: readonly WgslCompilationDiagnostic[]
 }
 
@@ -147,6 +171,9 @@ export function parseWgslDispatchSpec(wgslSource: string): {
   readonly workgroupX: number
   readonly workgroupY: number
   readonly workgroupZ: number
+  readonly threadCoarsening: number
+  readonly effectiveTileX: number
+  readonly effectiveTileY: number
 } {
   const clean = wgslSource.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
   const wgMatch = clean.match(
@@ -156,10 +183,23 @@ export function parseWgslDispatchSpec(wgslSource: string): {
   const workgroupY = wgMatch?.[2] ? Math.max(1, Number.parseInt(wgMatch[2], 10)) : 16
   const workgroupZ = wgMatch?.[3] ? Math.max(1, Number.parseInt(wgMatch[3], 10)) : 1
 
+  const coarseMatch = clean.match(/\bconst\s+(?:COARSE|WPT|REG_TILE)\s*(?::\s*u32\s*)?=\s*(\d+)u?\b/i)
+  const threadCoarsening = coarseMatch?.[1]
+    ? Math.max(1, Number.parseInt(coarseMatch[1], 10))
+    : 1
+
   const fnMatch = clean.match(/@compute(?:\s+@workgroup_size\([^)]*\))?\s+fn\s+([A-Za-z_]\w*)/)
   const entryPoint = fnMatch?.[1] ?? 'main'
 
-  return { entryPoint, workgroupX, workgroupY, workgroupZ }
+  return {
+    entryPoint,
+    workgroupX,
+    workgroupY,
+    workgroupZ,
+    threadCoarsening,
+    effectiveTileX: workgroupX * threadCoarsening,
+    effectiveTileY: workgroupY * threadCoarsening,
+  }
 }
 
 function formatAdapterInfo(info: GpuAdapterInfoLike | undefined): string {
@@ -173,6 +213,7 @@ function formatAdapterInfo(info: GpuAdapterInfoLike | undefined): string {
 export class WebGpuRunner {
   private readonly injectedGpu: GpuNavigatorLike | null | undefined
   private device: GpuDeviceLike | null = null
+  private hasTimestampQuery = false
   private status: WebGpuSupportStatus = {
     available: false,
     adapterLabel: 'Probing WebGPU…',
@@ -230,10 +271,26 @@ export class WebGpuRunner {
         }
       }
 
-      this.device = await adapter.requestDevice()
+      const wantsTimestamp = Boolean(adapter.features?.has('timestamp-query'))
+      if (wantsTimestamp) {
+        try {
+          this.device = await adapter.requestDevice({ requiredFeatures: ['timestamp-query'] })
+          this.hasTimestampQuery =
+            Boolean(this.device.features?.has('timestamp-query') ?? true) &&
+            typeof this.device.createQuerySet === 'function'
+        } catch {
+          this.device = await adapter.requestDevice()
+          this.hasTimestampQuery = false
+        }
+      } else {
+        this.device = await adapter.requestDevice()
+        this.hasTimestampQuery = false
+      }
+
       this.status = {
         available: true,
         adapterLabel: formatAdapterInfo(info),
+        timestampQuery: this.hasTimestampQuery,
       }
       return this.status
     } catch (err) {
@@ -357,57 +414,106 @@ export class WebGpuRunner {
         ],
       })
 
-      const groupsX = Math.ceil(input.n / dispatchSpec.workgroupX)
-      const groupsY = Math.ceil(input.n / dispatchSpec.workgroupY)
+      const groupsX = Math.ceil(input.n / dispatchSpec.effectiveTileX)
+      const groupsY = Math.ceil(input.n / dispatchSpec.effectiveTileY)
       const warmups = Math.max(1, Math.trunc(input.warmupRuns))
       const timedRuns = Math.max(5, Math.trunc(input.timedRuns))
 
-      const dispatchOnceAndSync = async (): Promise<void> => {
-        const encoder = device.createCommandEncoder()
-        const pass = encoder.beginComputePass()
-        pass.setPipeline(pipeline)
-        pass.setBindGroup(0, bindGroup)
-        pass.dispatchWorkgroups(groupsX, groupsY, 1)
-        pass.end()
+      const canUseTimestamps =
+        this.hasTimestampQuery && typeof device.createQuerySet === 'function'
+      let querySet: GpuQuerySetLike | null = null
+      let queryResolveBuf: GpuBufferLike | null = null
+      let queryReadBuf: GpuBufferLike | null = null
+      if (canUseTimestamps) {
+        querySet = device.createQuerySet!({ type: 'timestamp', count: 2 })
+        queryResolveBuf = device.createBuffer({
+          size: 16,
+          usage: GPU_BUFFER_USAGE.QUERY_RESOLVE | GPU_BUFFER_USAGE.COPY_SRC,
+        })
+        queryReadBuf = device.createBuffer({
+          size: 16,
+          usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST,
+        })
+      }
 
-        if (typeof device.queue.onSubmittedWorkDone === 'function') {
-          device.queue.submit([encoder.finish()])
-          await device.queue.onSubmittedWorkDone()
-        } else {
-          // Fallback fence via tiny staging mapAsync if onSubmittedWorkDone is absent
-          encoder.copyBufferToBuffer(cBuf, 0, readbackBuf, 0, 16)
-          device.queue.submit([encoder.finish()])
-          await readbackBuf.mapAsync(GPU_MAP_MODE_READ)
-          readbackBuf.unmap()
+      try {
+        const dispatchOnceAndSync = async (recordHwTimestamp: boolean): Promise<number> => {
+          const encoder = device.createCommandEncoder()
+          const useTs =
+            recordHwTimestamp &&
+            querySet !== null &&
+            queryResolveBuf !== null &&
+            queryReadBuf !== null &&
+            typeof encoder.resolveQuerySet === 'function'
+
+          const tWall0 = performance.now()
+          const pass = useTs
+            ? encoder.beginComputePass({
+                timestampWrites: {
+                  querySet: querySet!,
+                  beginningOfPassWriteIndex: 0,
+                  endOfPassWriteIndex: 1,
+                },
+              })
+            : encoder.beginComputePass()
+          pass.setPipeline(pipeline)
+          pass.setBindGroup(0, bindGroup)
+          pass.dispatchWorkgroups(groupsX, groupsY, 1)
+          pass.end()
+
+          if (useTs) {
+            encoder.resolveQuerySet!(querySet!, 0, 2, queryResolveBuf!, 0)
+            encoder.copyBufferToBuffer(queryResolveBuf!, 0, queryReadBuf!, 0, 16)
+            device.queue.submit([encoder.finish()])
+            await queryReadBuf!.mapAsync(GPU_MAP_MODE_READ)
+            const ns = new BigUint64Array(queryReadBuf!.getMappedRange(), 0, 2)
+            const deltaNs = ns[1]! >= ns[0]! ? Number(ns[1]! - ns[0]!) : 0
+            queryReadBuf!.unmap()
+            return deltaNs > 0 ? deltaNs / 1e6 : performance.now() - tWall0
+          }
+
+          if (typeof device.queue.onSubmittedWorkDone === 'function') {
+            device.queue.submit([encoder.finish()])
+            await device.queue.onSubmittedWorkDone()
+          } else {
+            encoder.copyBufferToBuffer(cBuf, 0, readbackBuf, 0, 16)
+            device.queue.submit([encoder.finish()])
+            await readbackBuf.mapAsync(GPU_MAP_MODE_READ)
+            readbackBuf.unmap()
+          }
+          return performance.now() - tWall0
         }
-      }
 
-      for (let w = 0; w < warmups; w++) {
-        await dispatchOnceAndSync()
-      }
+        for (let w = 0; w < warmups; w++) {
+          await dispatchOnceAndSync(false)
+        }
 
-      const samplesMs: number[] = []
-      for (let r = 0; r < timedRuns; r++) {
-        const t0 = performance.now()
-        await dispatchOnceAndSync()
-        samplesMs.push(performance.now() - t0)
-      }
+        const samplesMs: number[] = []
+        for (let r = 0; r < timedRuns; r++) {
+          samplesMs.push(await dispatchOnceAndSync(true))
+        }
 
-      // Copy final C buffer back to host and verify against FP64 reference
-      const copyEncoder = device.createCommandEncoder()
-      copyEncoder.copyBufferToBuffer(cBuf, 0, readbackBuf, 0, count * 4)
-      device.queue.submit([copyEncoder.finish()])
-      await readbackBuf.mapAsync(GPU_MAP_MODE_READ)
-      const mapped = new Float32Array(readbackBuf.getMappedRange(), 0, count)
-      const cOutput = mapped.slice()
-      readbackBuf.unmap()
+        // Copy final C buffer back to host and verify against FP64 reference
+        const copyEncoder = device.createCommandEncoder()
+        copyEncoder.copyBufferToBuffer(cBuf, 0, readbackBuf, 0, count * 4)
+        device.queue.submit([copyEncoder.finish()])
+        await readbackBuf.mapAsync(GPU_MAP_MODE_READ)
+        const mapped = new Float32Array(readbackBuf.getMappedRange(), 0, count)
+        const cOutput = mapped.slice()
+        readbackBuf.unmap()
 
-      return {
-        cOutput,
-        samplesMs,
-        warmupRuns: warmups,
-        shaderCompileMs,
-        diagnostics,
+        return {
+          cOutput,
+          samplesMs,
+          warmupRuns: warmups,
+          shaderCompileMs,
+          timingSource: canUseTimestamps ? 'gpu-timestamp-query' : 'gpu-queue-fence',
+          diagnostics,
+        }
+      } finally {
+        querySet?.destroy()
+        queryResolveBuf?.destroy()
+        queryReadBuf?.destroy()
       }
     } finally {
       uniformBuf.destroy()

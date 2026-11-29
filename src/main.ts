@@ -11,7 +11,7 @@ import {
   mountKernelArena,
   type KernelArenaHandle,
 } from './kernels/index.ts'
-import { firstGpuSweepMission } from './missions/index.ts'
+import { firstGpuSweepMission, gemmRooflineSweepMission } from './missions/index.ts'
 import { mountSandbox, type SandboxWorkbenchHandle } from './ui/index.ts'
 
 const app = document.querySelector<HTMLElement>('#app')
@@ -22,6 +22,7 @@ app.innerHTML = `
     <span><strong>@malsuryc/sandbox</strong> · Standalone Demo</span>
     <div class="demo-switcher-tabs">
       <a href="#practice" data-mode-link="practice">Guided Practice (first-gpu-sweep)</a>
+      <a href="#gemm-sweep" data-mode-link="gemm-sweep">Cluster-to-Silicon (gemm_bench)</a>
       <a href="#playground" data-mode-link="playground">Free Cluster Playground</a>
       <a href="#kernels" data-mode-link="kernels">Compute Kernel Arena (Wasm SIMD128 + WebGPU)</a>
     </div>
@@ -36,7 +37,13 @@ let currentHandle: SandboxWorkbenchHandle | KernelArenaHandle | null = null
 async function renderRoute(): Promise<void> {
   const hash = window.location.hash
   const mode =
-    hash === '#playground' ? 'playground' : hash === '#kernels' ? 'kernels' : 'practice'
+    hash === '#playground'
+      ? 'playground'
+      : hash === '#kernels'
+        ? 'kernels'
+        : hash === '#gemm-sweep'
+          ? 'gemm-sweep'
+          : 'practice'
   for (const link of links) {
     if (link.dataset.modeLink === mode) link.setAttribute('aria-current', 'page')
     else link.removeAttribute('aria-current')
@@ -48,8 +55,14 @@ async function renderRoute(): Promise<void> {
       mission: climbTheRooflineMission,
     })
   } else {
+    const mission =
+      mode === 'practice'
+        ? firstGpuSweepMission
+        : mode === 'gemm-sweep'
+          ? gemmRooflineSweepMission
+          : undefined
     currentHandle = await mountSandbox(mountEl, {
-      mission: mode === 'practice' ? firstGpuSweepMission : undefined,
+      mission,
       chrome: 'standalone',
     })
   }

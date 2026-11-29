@@ -362,13 +362,14 @@ export function describeMemoryAndIntensity(
     }
 
     case 'wgsl_naive':
-    case 'wgsl_workgroup_tiled': {
+    case 'wgsl_workgroup_tiled':
+    case 'wgsl_coarsened_4x4': {
       const features = wgslSource
         ? analyzeWgslSource(wgslSource)
         : {
-            usesWorkgroupShared: kernelId === 'wgsl_workgroup_tiled',
+            usesWorkgroupShared: kernelId !== 'wgsl_naive',
             detectedTileSize: 16,
-            threadCoarsening: 1,
+            threadCoarsening: kernelId === 'wgsl_coarsened_4x4' ? 4 : 1,
           }
 
       if (!features.usesWorkgroupShared) {
@@ -401,9 +402,11 @@ export function describeMemoryAndIntensity(
         }
       }
 
-      const tile = Math.min(n, features.detectedTileSize * features.threadCoarsening)
+      const wpt = Math.max(1, features.threadCoarsening)
+      const blockDim = features.detectedTileSize * wpt
+      const tile = Math.min(n, blockDim)
       const effectiveBytes = ((2 * n * n * n) / tile + 2 * n * n) * elementBytes
-      const wgTileBytes = 2 * features.detectedTileSize * features.detectedTileSize * elementBytes
+      const wgTileBytes = 2 * blockDim * features.detectedTileSize * elementBytes
       return {
         effectiveBytes,
         arithmeticIntensity: flops / effectiveBytes,
@@ -415,18 +418,33 @@ export function describeMemoryAndIntensity(
           elementBytes,
           singleMatrixBytes,
           totalFootprintBytes,
-          loopOrder: `workgroup tile (T=${features.detectedTileSize}) + workgroupBarrier()`,
-          strideA: `coalesced load → var<workgroup> tileA[${features.detectedTileSize * features.detectedTileSize}]`,
-          strideB: `coalesced load → var<workgroup> tileB[${features.detectedTileSize * features.detectedTileSize}]`,
-          strideC: 'private f32 register → 1 coalesced write',
-          tileShape: `${features.detectedTileSize} × ${features.detectedTileSize} var<workgroup>`,
+          loopOrder:
+            wpt > 1
+              ? `${blockDim}×${blockDim} workgroup + ${wpt}×${wpt} vec4<f32> reg tile`
+              : `workgroup tile (T=${features.detectedTileSize}) + workgroupBarrier()`,
+          strideA: `coalesced load → var<workgroup> tileA[${blockDim * features.detectedTileSize}]`,
+          strideB: `coalesced load → var<workgroup> tileB[${features.detectedTileSize * blockDim}]`,
+          strideC:
+            wpt > 1
+              ? `${wpt} × vec4<f32> VGPR accumulators → ${wpt * wpt} writes/thread`
+              : 'private f32 register → 1 coalesced write',
+          tileShape:
+            wpt > 1
+              ? `${blockDim}×${blockDim} SRAM + ${wpt}×${wpt} VGPR`
+              : `${features.detectedTileSize} × ${features.detectedTileSize} var<workgroup>`,
           vectorLanes: 32,
           tileWorkingSetBytes: wgTileBytes,
-          localityPattern: 'workgroup-shared-tile',
-          notes: [
-            `Uses ${formatBytes(wgTileBytes)} of on-chip var<workgroup> shared memory per workgroup.`,
-            `Cooperative tile loads reuse every global f32 ${tile}× before eviction (I = ${(flops / effectiveBytes).toFixed(2)} FLOP/B).`,
-          ],
+          localityPattern: wpt > 1 ? 'workgroup-coarsened-4x4' : 'workgroup-shared-tile',
+          notes:
+            wpt > 1
+              ? [
+                  `Stages ${formatBytes(wgTileBytes)} in var<workgroup> SRAM while each thread computes ${wpt * wpt} outputs in vec4<f32> registers.`,
+                  `Cuts shared-SRAM reads ${wpt}× and global VRAM reads ${tile}× (I = ${(flops / effectiveBytes).toFixed(2)} FLOP/B).`,
+                ]
+              : [
+                  `Uses ${formatBytes(wgTileBytes)} of on-chip var<workgroup> shared memory per workgroup.`,
+                  `Cooperative tile loads reuse every global f32 ${tile}× before eviction (I = ${(flops / effectiveBytes).toFixed(2)} FLOP/B).`,
+                ],
         },
       }
     }

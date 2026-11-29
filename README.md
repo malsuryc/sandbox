@@ -1,6 +1,6 @@
 # `@malsuryc/sandbox`
 
-Zero-backend HPC cluster sandbox (**Engine A**: `just-bash` + simulated **Slurm** + **Lmod** + `/home` & `/scratch` + `srun --pty` + `vim`/`nano` + Stage 1 **`numactl` / `perf stat` / `stream` / `stencil`** & live **Roofline SVG** inspector) designed for static sites and zero-config embedding into `hkust-asc/hub`.
+Zero-backend HPC cluster & micro-kernel sandbox (**Engine A**: `just-bash` + **Slurm** + **Lmod** + `/home` & `/scratch` + `srun --pty` + `vim`/`nano` + **`numactl` / `perf stat` / `stream` / `stencil` / `gemm_bench`** & live **Roofline SVG** inspector; **Engine B**: freestanding `wasm32+simd128` Worker + WebGPU `WGSL` Compute Kernel Arena) designed for static sites and zero-config embedding into `hkust-asc/hub`.
 
 ## Package Entrypoints
 
@@ -9,8 +9,8 @@ Zero-backend HPC cluster sandbox (**Engine A**: `just-bash` + simulated **Slurm*
 | `@malsuryc/sandbox` | Headless core: `SandboxSession`, `CompatShell`, `hpc4Profile`, and TypeScript contracts (`ClusterProfile`, `MissionSpec`, `Panel`, etc.) | None (runs in Node & browser) |
 | `@malsuryc/sandbox/ui` | Embeddable UI widget: `mountSandbox(el, options)` (Guided Practice 3-pane or Free Playground 2-pane, plus in-terminal `vim`/`nano` modal buffers) | Browser DOM only |
 | `@malsuryc/sandbox/ui/styles.css` | Strictly `.sb-root`-scoped stylesheet (zero `:root`/`body`/global leaks; customizable via `--sb-*` CSS variables; zero bundled fonts) | Scoped CSS |
-| `@malsuryc/sandbox/missions` | Demo reference mission (`firstGpuSweepMission`) | None |
-| `@malsuryc/sandbox/kernels` | Compute Kernel Arena (**Engine B**): freestanding `wasm32+simd128` Worker + WebGPU `WGSL` runner, live `Tile B` explorer, SVG Roofline, and `climbTheRooflineMission` | Headless session + `.sb-root` Arena UI |
+| `@malsuryc/sandbox/missions` | Reference missions (`firstGpuSweepMission`, `gemmRooflineSweepMission`) | None |
+| `@malsuryc/sandbox/kernels` | Compute Kernel Arena (**Engine B**): freestanding `wasm32+simd128` Worker + WebGPU `WGSL` runner (`naive`, `var<workgroup>`, `4×4` register-coarsened), live `Tile B` explorer, SVG Roofline, and `climbTheRooflineMission` | Headless session + `.sb-root` Arena UI |
 
 ---
 
@@ -147,6 +147,6 @@ const arena = await mountKernelArena(container, {
 
 ```sh
 npm install
-npm run dev      # standalone demo (#practice, #playground, and #kernels)
+npm run dev      # standalone demo (#practice, #gemm-sweep, #playground, and #kernels)
 npm run check    # unit tests + dist-lib package build + standalone Vite build
 ```

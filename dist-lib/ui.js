@@ -607,7 +607,7 @@ async function ue(r, v = {}) {
       s.value = await i.readFile(a.editableFile.path) ?? a.editableFile.initialContent, u.textContent = `Reverted ${a.editableFile.path} to starter`, await P();
     });
   }, j), await P(), { session: i, runCommand: B, dispose() {
-    w.abort(), D?.destroy(), ne(), r.innerHTML = "";
+    w.abort(), D?.destroy(), ne(), i.dispose(), r.innerHTML = "";
   } };
 }
 export {

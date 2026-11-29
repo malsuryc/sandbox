@@ -9,7 +9,7 @@ export type KernelPrecision = 'f64' | 'f32';
 export type CpuTileSize = 8 | 16 | 32 | 64 | 128;
 export declare const CPU_TILE_SIZES: readonly CpuTileSize[];
 export type CpuKernelId = 'naive_ijk' | 'reordered_ikj' | 'tiled_b32' | 'simd128';
-export type WebGpuKernelId = 'wgsl_naive' | 'wgsl_workgroup_tiled';
+export type WebGpuKernelId = 'wgsl_naive' | 'wgsl_workgroup_tiled' | 'wgsl_coarsened_4x4';
 export type KernelId = CpuKernelId | WebGpuKernelId;
 export type PanelTone = 'neutral' | 'good' | 'warn' | 'bad';
 export type PanelId = 'timing' | 'accuracy' | 'roofline' | 'memory-layout';
@@ -97,7 +97,7 @@ export interface RooflinePoint {
     readonly passedAccuracy: boolean;
     readonly isLatest: boolean;
 }
-export type LocalityPattern = 'strided-cache-thrash' | 'unit-stride-stream' | 'l1-tiled-block' | 'l1-tiled-simd128' | 'l1-spill-to-l2' | 'global-vram-naive' | 'workgroup-shared-tile';
+export type LocalityPattern = 'strided-cache-thrash' | 'unit-stride-stream' | 'l1-tiled-block' | 'l1-tiled-simd128' | 'l1-spill-to-l2' | 'global-vram-naive' | 'workgroup-shared-tile' | 'workgroup-coarsened-4x4';
 export interface MemoryLayoutSummary {
     readonly kernelId: KernelId;
     readonly backend: KernelBackend;
@@ -135,6 +135,7 @@ export interface KernelRunResult {
     readonly rooflinePoint: RooflinePoint;
     readonly memoryLayout: MemoryLayoutSummary;
     readonly executionContext: 'dedicated-worker' | 'inline-wasm' | 'webgpu-device';
+    readonly timingSource?: 'cpu-perf-now' | 'gpu-timestamp-query' | 'gpu-queue-fence';
     readonly wasmByteLength?: number;
     readonly shaderCompileMs?: number;
     readonly wgslDiagnostics?: readonly WgslCompilationDiagnostic[];
@@ -193,6 +194,7 @@ export interface KernelRunOptions {
 export interface WebGpuSupportStatus {
     readonly available: boolean;
     readonly adapterLabel: string;
+    readonly timestampQuery?: boolean;
     readonly reason?: string;
 }
 export interface KernelMissionCheckpoint {

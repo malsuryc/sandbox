@@ -5,6 +5,7 @@ export declare const GPU_BUFFER_USAGE: {
     readonly COPY_DST: 8;
     readonly UNIFORM: 64;
     readonly STORAGE: 128;
+    readonly QUERY_RESOLVE: 512;
 };
 export declare const GPU_MAP_MODE_READ = 1;
 export interface GpuCompilationMessageLike {
@@ -37,10 +38,21 @@ export interface GpuComputePassEncoderLike {
     dispatchWorkgroups(x: number, y?: number, z?: number): void;
     end(): void;
 }
+export interface GpuQuerySetLike {
+    destroy(): void;
+}
+export interface GpuComputePassTimestampWritesLike {
+    readonly querySet: GpuQuerySetLike;
+    readonly beginningOfPassWriteIndex?: number;
+    readonly endOfPassWriteIndex?: number;
+}
 export interface GpuCommandBufferLike {
 }
 export interface GpuCommandEncoderLike {
-    beginComputePass(): GpuComputePassEncoderLike;
+    beginComputePass(descriptor?: {
+        readonly timestampWrites?: GpuComputePassTimestampWritesLike;
+    }): GpuComputePassEncoderLike;
+    resolveQuerySet?(querySet: GpuQuerySetLike, firstQuery: number, queryCount: number, destination: GpuBufferLike, destinationOffset: number): void;
     copyBufferToBuffer(source: GpuBufferLike, sourceOffset: number, destination: GpuBufferLike, destinationOffset: number, size: number): void;
     finish(): GpuCommandBufferLike;
 }
@@ -51,6 +63,9 @@ export interface GpuQueueLike {
 }
 export interface GpuDeviceLike {
     readonly queue: GpuQueueLike;
+    readonly features?: {
+        has(feature: string): boolean;
+    };
     createShaderModule(descriptor: {
         readonly code: string;
     }): GpuShaderModuleLike;
@@ -59,6 +74,10 @@ export interface GpuDeviceLike {
         readonly usage: number;
         readonly mappedAtCreation?: boolean;
     }): GpuBufferLike;
+    createQuerySet?(descriptor: {
+        readonly type: 'timestamp';
+        readonly count: number;
+    }): GpuQuerySetLike;
     createComputePipelineAsync?(descriptor: {
         readonly layout: 'auto';
         readonly compute: {
@@ -97,8 +116,13 @@ export interface GpuAdapterInfoLike {
 }
 export interface GpuAdapterLike {
     readonly info?: GpuAdapterInfoLike;
+    readonly features?: {
+        has(feature: string): boolean;
+    };
     requestAdapterInfo?(): Promise<GpuAdapterInfoLike>;
-    requestDevice(): Promise<GpuDeviceLike>;
+    requestDevice(descriptor?: {
+        readonly requiredFeatures?: readonly string[];
+    }): Promise<GpuDeviceLike>;
 }
 export interface GpuNavigatorLike {
     requestAdapter(options?: {
@@ -122,6 +146,7 @@ export interface WebGpuRunOutput {
     readonly samplesMs: readonly number[];
     readonly warmupRuns: number;
     readonly shaderCompileMs: number;
+    readonly timingSource: 'gpu-timestamp-query' | 'gpu-queue-fence';
     readonly diagnostics: readonly WgslCompilationDiagnostic[];
 }
 export declare function parseWgslDispatchSpec(wgslSource: string): {
@@ -129,10 +154,14 @@ export declare function parseWgslDispatchSpec(wgslSource: string): {
     readonly workgroupX: number;
     readonly workgroupY: number;
     readonly workgroupZ: number;
+    readonly threadCoarsening: number;
+    readonly effectiveTileX: number;
+    readonly effectiveTileY: number;
 };
 export declare class WebGpuRunner {
     private readonly injectedGpu;
     private device;
+    private hasTimestampQuery;
     private status;
     private probePromise;
     private disposed;

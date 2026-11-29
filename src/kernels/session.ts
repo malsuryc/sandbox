@@ -69,7 +69,9 @@ interface CachedDataset {
 }
 
 function isWebGpuKernel(id: KernelId): id is WebGpuKernelId {
-  return id === 'wgsl_naive' || id === 'wgsl_workgroup_tiled'
+  return (
+    id === 'wgsl_naive' || id === 'wgsl_workgroup_tiled' || id === 'wgsl_coarsened_4x4'
+  )
 }
 
 function normalizeTileSize(val: number | undefined, fallback: CpuTileSize = 32): CpuTileSize {
@@ -175,6 +177,9 @@ export class KernelBenchmarkSession implements ComputeKernelSession {
       wgsl_workgroup_tiled:
         this.loadPersistedWgsl('wgsl_workgroup_tiled') ??
         DEFAULT_WGSL_SOURCES.wgsl_workgroup_tiled,
+      wgsl_coarsened_4x4:
+        this.loadPersistedWgsl('wgsl_coarsened_4x4') ??
+        DEFAULT_WGSL_SOURCES.wgsl_coarsened_4x4,
     }
     this.ceilingOverrides = options.ceilingOverrides
 
@@ -266,6 +271,7 @@ export class KernelBenchmarkSession implements ComputeKernelSession {
       this.wgslSources = { ...DEFAULT_WGSL_SOURCES }
       this.removePersistedWgsl('wgsl_naive')
       this.removePersistedWgsl('wgsl_workgroup_tiled')
+      this.removePersistedWgsl('wgsl_coarsened_4x4')
     }
     this.lastError = null
     this.emit()
@@ -319,6 +325,7 @@ export class KernelBenchmarkSession implements ComputeKernelSession {
       let samplesMs: readonly number[]
       let actualWarmup: number
       let executionContext: KernelRunResult['executionContext']
+      let timingSource: KernelRunResult['timingSource']
       let wasmByteLength: number | undefined
       let shaderCompileMs: number | undefined
       let wgslDiagnostics: KernelRunResult['wgslDiagnostics']
@@ -336,6 +343,7 @@ export class KernelBenchmarkSession implements ComputeKernelSession {
         samplesMs = gpuOut.samplesMs
         actualWarmup = gpuOut.warmupRuns
         executionContext = 'webgpu-device'
+        timingSource = gpuOut.timingSource
         shaderCompileMs = gpuOut.shaderCompileMs
         wgslDiagnostics = gpuOut.diagnostics
       } else {
@@ -353,6 +361,7 @@ export class KernelBenchmarkSession implements ComputeKernelSession {
         samplesMs = cpuOut.samplesMs
         actualWarmup = cpuOut.warmupRuns
         executionContext = cpuOut.executionContext
+        timingSource = 'cpu-perf-now'
         wasmByteLength = cpuOut.wasmByteLength
       }
 
@@ -400,6 +409,7 @@ export class KernelBenchmarkSession implements ComputeKernelSession {
         rooflinePoint,
         memoryLayout: layout,
         executionContext,
+        timingSource,
         wasmByteLength,
         shaderCompileMs,
         wgslDiagnostics,
@@ -431,7 +441,7 @@ export class KernelBenchmarkSession implements ComputeKernelSession {
 
     const ids: readonly KernelId[] =
       targetBackend === 'webgpu'
-        ? ['wgsl_naive', 'wgsl_workgroup_tiled']
+        ? ['wgsl_naive', 'wgsl_workgroup_tiled', 'wgsl_coarsened_4x4']
         : ['naive_ijk', 'reordered_ikj', 'tiled_b32', 'simd128']
 
     const results: KernelRunResult[] = []

@@ -62,7 +62,9 @@ function ensureScopedStyles(ownerDoc: Document): void {
 }
 
 function isWebGpuPresetId(id: KernelId): id is WebGpuKernelId {
-  return id === 'wgsl_naive' || id === 'wgsl_workgroup_tiled'
+  return (
+    id === 'wgsl_naive' || id === 'wgsl_workgroup_tiled' || id === 'wgsl_coarsened_4x4'
+  )
 }
 
 export async function mountKernelArena(
@@ -359,7 +361,8 @@ export async function mountKernelArena(
 
     if (webgpuBadge) {
       if (st.webgpu.available) {
-        webgpuBadge.textContent = `WebGPU · ${st.webgpu.adapterLabel}`
+        const tsTag = st.webgpu.timestampQuery ? ' · hw-ns' : ''
+        webgpuBadge.textContent = `WebGPU · ${st.webgpu.adapterLabel}${tsTag}`
         webgpuBadge.dataset.tone = 'good'
       } else {
         webgpuBadge.textContent = 'WebGPU N/A · CPU Wasm Active'

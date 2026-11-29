@@ -69,7 +69,9 @@ const createNodeDedicatedWorker: WorkerFactory = (workerScriptSource: string) =>
  * Deterministic in-memory WebGPU device test double validating buffer layouts, 16B uniform alignment,
  * workgroup dispatch dimensions, live WGSL compile diagnostics, and staging buffer readback.
  */
-function createSimulatedWebGpu(options: { readonly corruptOutput?: boolean } = {}): {
+function createSimulatedWebGpu(
+  options: { readonly corruptOutput?: boolean; readonly timestampQuery?: boolean } = {},
+): {
   readonly gpu: GpuNavigatorLike
   readonly stats: { dispatches: number; lastGroups: [number, number, number] }
 } {
@@ -104,11 +106,24 @@ function createSimulatedWebGpu(options: { readonly corruptOutput?: boolean } = {
     async requestAdapter() {
       return {
         info: { description: 'Simulated Dawn WebGPU Adapter' },
+        features: {
+          has(feature: string) {
+            return Boolean(options.timestampQuery && feature === 'timestamp-query')
+          },
+        },
         async requestDevice() {
           let activeCode = ''
           let boundEntries = new Map<number, SimBuffer>()
 
           return {
+            features: {
+              has(feature: string) {
+                return Boolean(options.timestampQuery && feature === 'timestamp-query')
+              },
+            },
+            createQuerySet() {
+              return { destroy() {} }
+            },
             createShaderModule({ code }) {
               activeCode = code
               return {
@@ -196,6 +211,14 @@ function createSimulatedWebGpu(options: { readonly corruptOutput?: boolean } = {
                     const s = src as SimBuffer
                     const d = dst as SimBuffer
                     d.bytes.set(s.bytes.subarray(srcOff, srcOff + size), dstOff)
+                  })
+                },
+                resolveQuerySet(_qs, _first, _count, dst, dstOff) {
+                  ops.push(() => {
+                    const d = dst as SimBuffer
+                    const ns = new BigUint64Array(d.bytes.buffer, dstOff, 2)
+                    ns[0] = 1_000_000n
+                    ns[1] = 1_450_000n // 0.45 ms hardware GPU pass duration
                   })
                 },
                 finish() {
@@ -370,11 +393,11 @@ describe('CPU Wasm Dedicated Worker Track & ComputeKernelSession Panels', () => 
 })
 
 describe('WebGPU Progressive Enhancement & Live-Editable WGSL Runner', () => {
-  it('compiles naive & var<workgroup> WGSL shaders, verifies against the FP64 reference, and reports WGSL syntax errors', async () => {
-    const { gpu, stats } = createSimulatedWebGpu()
+  it('compiles naive, var<workgroup>, & 4x4 register-coarsened WGSL with timestamp-query timing and reports syntax errors', async () => {
+    const { gpu, stats } = createSimulatedWebGpu({ timestampQuery: true })
     const session = createKernelSession({
       initialKernelId: 'wgsl_naive',
-      initialMatrixSize: 40, // Non-multiple of 16 tests ceil(40/16)=3 workgroup dispatch & boundary guards
+      initialMatrixSize: 40, // Non-multiple of 16 & 64 tests ceil(40/16)=3 and ceil(40/64)=1 workgroups
       warmupRuns: 1,
       timedRuns: 5,
       calibrateBandwidth: false,
@@ -384,11 +407,14 @@ describe('WebGPU Progressive Enhancement & Live-Editable WGSL Runner', () => {
     try {
       await session.ready()
       assert.equal(session.state.webgpu.available, true)
+      assert.equal(session.state.webgpu.timestampQuery, true)
       assert.equal(session.state.webgpu.adapterLabel, 'Simulated Dawn WebGPU Adapter')
       assert.equal(session.state.precision, 'f32')
 
       const naiveRes = await session.run({ kernelId: 'wgsl_naive' })
       assert.equal(naiveRes.executionContext, 'webgpu-device')
+      assert.equal(naiveRes.timingSource, 'gpu-timestamp-query')
+      assert.ok(Math.abs(naiveRes.timing.medianMs - 0.45) < 1e-6)
       assert.equal(naiveRes.accuracy.passed, true)
       assert.ok(naiveRes.accuracy.frobeniusRelError < 1e-5)
       assert.deepEqual(stats.lastGroups, [3, 3, 1]) // ceil(40 / 16) = 3
@@ -399,6 +425,15 @@ describe('WebGPU Progressive Enhancement & Live-Editable WGSL Runner', () => {
       assert.ok(
         tiledRes.rooflinePoint.arithmeticIntensity >
           naiveRes.rooflinePoint.arithmeticIntensity * 5,
+      )
+
+      const coarsenedRes = await session.run({ kernelId: 'wgsl_coarsened_4x4' })
+      assert.equal(coarsenedRes.accuracy.passed, true)
+      assert.equal(coarsenedRes.memoryLayout.localityPattern, 'workgroup-coarsened-4x4')
+      assert.deepEqual(stats.lastGroups, [1, 1, 1]) // ceil(40 / (16 * 4)) = 1
+      assert.ok(
+        coarsenedRes.rooflinePoint.arithmeticIntensity >
+          tiledRes.rooflinePoint.arithmeticIntensity * 1.5,
       )
 
       // Live-editing WGSL with an intentional syntax error surfaces line/col diagnostics cleanly
@@ -418,11 +453,14 @@ describe('WebGPU Progressive Enhancement & Live-Editable WGSL Runner', () => {
 
       // Resetting WGSL restores valid shader
       session.resetWgslSource('wgsl_workgroup_tiled')
-      assert.deepEqual(parseWgslDispatchSpec(session.state.wgslSources.wgsl_workgroup_tiled), {
+      assert.deepEqual(parseWgslDispatchSpec(session.state.wgslSources.wgsl_coarsened_4x4), {
         entryPoint: 'main',
         workgroupX: 16,
         workgroupY: 16,
         workgroupZ: 1,
+        threadCoarsening: 4,
+        effectiveTileX: 64,
+        effectiveTileY: 64,
       })
     } finally {
       session.dispose()

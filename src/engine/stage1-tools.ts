@@ -37,6 +37,12 @@ export const STAGE1_TLDR_PAGES: Readonly<Record<string, string>> = {
     '  OMP_NUM_THREADS=64 OMP_PROC_BIND=close stencil --n 4096 --init parallel',
     '  numactl --cpunodebind=0 --membind=1 stencil 4096',
   ].join('\n'),
+  gemm_bench: [
+    'gemm_bench — Real silicon Wasm SIMD128 & WebGPU WGSL GEMM Roofline benchmark (requires gcc or cuda module).',
+    '  module load gcc/13.2 && gemm_bench -k simd128 --tile 32 -p f64 --n 256',
+    '  perf stat -e cycles,instructions,L1-dcache-load-misses gemm_bench -k tiled_b32 --tile 128 --n 256',
+    '  module load cuda/12.8 && gemm_bench -k wgsl_coarsened_4x4 --wgsl ~/custom.wgsl --n 256',
+  ].join('\n'),
 }
 
 export interface NodeRooflineSpec {
@@ -355,10 +361,18 @@ function formatInt(n: number): string {
   return Math.round(n).toLocaleString('en-US')
 }
 
+export interface Stage1CommandSuite {
+  readonly commands: Command[]
+  readonly recordBenchmarkRun: (
+    rec: Omit<BenchmarkRunRecord, 'seq'>,
+    env: ReadonlyMap<string, string>,
+  ) => BenchmarkRunRecord
+}
+
 export function createStage1Commands(
   profile: ClusterProfile,
   hooks: Stage1CommandHooks,
-): Command[] {
+): Stage1CommandSuite {
   let runSeq = 0
   let perfCaptureSeq = 0
   const perfCaptures = new Map<string, BenchmarkRunRecord[]>()
@@ -668,7 +682,7 @@ export function createStage1Commands(
     const cacheMisses = Math.round(llcLoadMisses * 1.18)
     const cacheRefs = Math.max(cacheMisses + 1, Math.round((cacheMisses * 100) / Math.max(0.5, cacheMissPct)))
     const l1Loads = Math.round(instructions * 0.42)
-    const l1Misses = Math.max(cacheRefs, Math.round(l1Loads * 0.065))
+    const l1Misses = bench?.l1dLoadMisses ?? Math.max(cacheRefs, Math.round(l1Loads * 0.065))
     const scalarDouble = bench
       ? Math.round((bench.achievedGflops * elapsedSec * 1e9) / 8)
       : 0
@@ -1025,7 +1039,10 @@ export function createStage1Commands(
     return { stdout: lines.join('\n'), stderr: '', exitCode: 0 }
   })
 
-  return [numactlCmd, perfCmd, streamCmd, stencilCmd]
+  return {
+    commands: [numactlCmd, perfCmd, streamCmd, stencilCmd],
+    recordBenchmarkRun: recordRun,
+  }
 }
 
 function toneForBottleneck(b: RooflineBottleneck): 'neutral' | 'good' | 'warn' | 'bad' {
@@ -1048,10 +1065,13 @@ export function buildRooflinePanel(
   const latest = runs.at(-1)!
   const recent = runs.slice(-6)
 
-  // Log-log coordinates: X in [0.0625, 64] FLOP/B, Y in [4, 4096] GFLOP/s
+  const minObservedGflops = recent.reduce((acc, r) => Math.min(acc, r.achievedGflops), 4)
+  const yMinVal = minObservedGflops < 4 ? 1 : 4
+
+  // Log-log coordinates: X in [0.0625, 64] FLOP/B, Y in [yMinVal, 4096] GFLOP/s
   const xMinLog = Math.log2(0.0625) // -4
   const xMaxLog = Math.log2(64)     // 6
-  const yMinLog = Math.log2(4)      // 2
+  const yMinLog = Math.log2(yMinVal)
   const yMaxLog = Math.log2(4096)   // 12
 
   const padL = 38
@@ -1067,7 +1087,7 @@ export function buildRooflinePanel(
     return Number((padL + t * plotW).toFixed(1))
   }
   const mapY = (gflops: number): number => {
-    const clamped = Math.max(4, Math.min(4096, gflops))
+    const clamped = Math.max(yMinVal, Math.min(4096, gflops))
     const t = (Math.log2(clamped) - yMinLog) / (yMaxLog - yMinLog)
     return Number((padT + (1 - t) * plotH).toFixed(1))
   }
@@ -1087,7 +1107,7 @@ export function buildRooflinePanel(
   const peakY = mapY(spec.peakNodeGflops)
 
   const xTicks = [0.083, 0.25, 1, 8, 32]
-  const yTicks = [16, 64, 256, 1024, 3072]
+  const yTicks = yMinVal === 1 ? [2, 16, 64, 256, 1024, 3072] : [16, 64, 256, 1024, 3072]
 
   const pointColors: Record<RooflineBottleneck, string> = {
     'remote NUMA hop': 'var(--coral)',
@@ -1168,7 +1188,11 @@ export function buildRooflinePanel(
     rows: [...recent].reverse().map(r => ({
       cells: [
         `#${r.seq}`,
-        r.kernel === 'stream' ? `stream (${r.threads}T)` : `stencil ${r.n} (${r.memBindMode === 'first-touch' ? `${r.initPolicy?.[0] ?? 's'}-ft` : r.memBindMode.slice(0, 4)})`,
+        r.kernel === 'stream'
+          ? `stream (${r.threads}T)`
+          : r.kernel === 'gemm'
+            ? r.label
+            : `stencil ${r.n} (${r.memBindMode === 'first-touch' ? `${r.initPolicy?.[0] ?? 's'}-ft` : r.memBindMode.slice(0, 4)})`,
         r.arithmeticIntensity.toFixed(2),
         r.achievedBandwidthGBps.toFixed(1),
         r.achievedGflops.toFixed(1),

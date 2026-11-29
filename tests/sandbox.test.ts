@@ -4,7 +4,12 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 import { CompatShell, SandboxSession } from '../src/index.ts'
-import { firstGpuSweepMission, STARTER_JOB_SCRIPT } from '../src/missions/index.ts'
+import {
+  firstGpuSweepMission,
+  gemmRooflineSweepMission,
+  STARTER_JOB_SCRIPT,
+} from '../src/missions/index.ts'
+import { WGSL_WORKGROUP_TILED_SHADER } from '../src/kernels/index.ts'
 
 describe('Engine A — CompatShell & Bash scripting', () => {
   it('persists cwd, exports, exit codes ($?), multi-stage pipes, and loops across turns', async () => {
@@ -485,6 +490,100 @@ describe('Engine A — Interactive srun --pty, ssh pam_slurm_adopt, cache lscpu,
   })
 })
 
+describe('Milestone B — Cluster-to-Silicon Bridge (gemm_bench + Slurm + Lmod + perf stat)', () => {
+  it('enforces login/module/GPU boundaries, runs real freestanding Wasm + custom FS WGSL shaders, and grades gemmRooflineSweepMission', async () => {
+    const session = new SandboxSession({
+      mission: gemmRooflineSweepMission,
+      slurmDelaysMs: { pending: 0, run: 0 },
+    })
+
+    try {
+      // 1. Without gcc/13.2 or cuda/* loaded, gemm_bench is not on PATH
+      const notLoaded = await session.run('gemm_bench --help')
+      assert.equal(notLoaded.exitCode, 127)
+
+      // 2. Loading gcc/13.2 exposes gemm_bench, but login01 refuses compute benchmarks
+      const loginBlocked = await session.run('module load gcc/13.2 && gemm_bench -k simd128 --n 64')
+      assert.equal(loginBlocked.exitCode, 2)
+      assert.match(loginBlocked.stderr, /refused on shared login node login01/)
+
+      // 3. Allocate cpu01 interactively: CPU Wasm + perf stat L1d miss reduction works, while GPU WGSL is blocked without CUDA/GPU
+      await session.run('srun -p cpu -c 4 --pty /bin/bash')
+      assert.equal(session.host, 'cpu01')
+      await session.run('module load gcc/13.2')
+
+      const gpuOnCpuFail = await session.run('gemm_bench -k wgsl_workgroup_tiled --n 64')
+      assert.equal(gpuOnCpuFail.exitCode, 1)
+      assert.match(gpuOnCpuFail.stderr, /requires a CUDA toolkit module/)
+
+      const perfNaive = await session.run(
+        'perf stat -e cycles,instructions,L1-dcache-load-misses gemm_bench -k naive_ijk --n 128',
+      )
+      assert.equal(perfNaive.exitCode, 0)
+      assert.match(perfNaive.stdout, /backend=wasm32-simd128/)
+      assert.match(perfNaive.stdout, /\[PASS\]/)
+
+      const perfTiled = await session.run(
+        'perf stat -e cycles,instructions,L1-dcache-load-misses gemm_bench -k tiled_b32 --tile 32 --n 128',
+      )
+      assert.equal(perfTiled.exitCode, 0)
+      const [naiveRec, tiledRec] = session.benchmarkRuns.slice(-2)
+      assert.ok(
+        tiledRec!.l1dLoadMisses! < naiveRec!.l1dLoadMisses! / 10,
+        'L1-tiled B=32 must slash L1d cache load misses by >10x vs stride-N naive_ijk',
+      )
+
+      await session.run('exit')
+      assert.equal(session.host, 'login01')
+
+      // 4. Allocate gpu01 with cuda/12.8 and benchmark a custom .wgsl shader saved in /home/cadet!
+      await session.writeFile('/home/cadet/custom_tiled.wgsl', WGSL_WORKGROUP_TILED_SHADER)
+      const gpuCustom = await session.run(
+        'srun -p gpu-a30 -G 1 bash -c "module load cuda/12.8 && gemm_bench -k wgsl_workgroup_tiled --wgsl /home/cadet/custom_tiled.wgsl --n 64"',
+      )
+      assert.equal(gpuCustom.exitCode, 0)
+      assert.match(gpuCustom.stdout, /\[PASS\]/)
+
+      // 5. Complete gemmRooflineSweepMission end-to-end via sbatch -> /scratch/cadet/results/gemm_roofline.csv
+      await session.run('lscpu && mkdir -p /scratch/cadet/results')
+      const fixedSweepScript = `#!/bin/bash
+#SBATCH --job-name=gemm-roofline
+#SBATCH --partition=cpu
+#SBATCH --nodes=1
+#SBATCH --cpus-per-task=4
+#SBATCH --time=00:10:00
+#SBATCH --output=/scratch/cadet/results/slurm-%j.out
+
+module load gcc/13.2
+
+OUT_CSV="/scratch/cadet/results/gemm_roofline.csv"
+gemm_bench --csv-header > "$OUT_CSV"
+
+for k in naive_ijk reordered_ikj tiled_b32 simd128; do
+  gemm_bench --csv --kernel "$k" --n 256 --tile 32 >> "$OUT_CSV"
+done
+`
+      await session.writeFile(gemmRooflineSweepMission.editableFile.path, fixedSweepScript)
+      const subRes = await session.run('sbatch gemm_job.sh')
+      assert.equal(subRes.exitCode, 0)
+      await session.flushJobs()
+
+      const evalFinal = await session.evaluateMission()
+      assert.equal(evalFinal?.completed, true, evalFinal?.summary)
+      assert.ok(evalFinal?.checkpoints.every(c => c.passed))
+
+      const csv = await session.readFile('/scratch/cadet/results/gemm_roofline.csv')
+      assert.match(csv ?? '', /^kernel,precision,n,tile,host,backend,median_ms/m)
+      assert.match(csv ?? '', /^simd128,f64,256,32,cpu01,wasm32-simd128,.*,PASS$/m)
+
+      const panels = await session.panels()
+      assert.equal(panels[0]?.id, 'stage1-roofline')
+    } finally {
+      session.dispose()
+    }
+  })
+})
+
 describe('Package dist-lib invariants', () => {
   it('ships self-contained ESM chunks without bare external imports or .ts specifier leaks in .d.ts', () => {
     const distLibDir = fileURLToPath(new URL('../dist-lib', import.meta.url))
@@ -497,11 +596,12 @@ describe('Package dist-lib invariants', () => {
       })
 
     const files = walk(distLibDir)
-    // Walk only the reachable public .d.ts graph from the 3 exported entrypoints
+    // Walk only the reachable public .d.ts graph from the 4 exported entrypoints
     const entryDts = [
       join(distLibDir, 'types/index.d.ts'),
       join(distLibDir, 'types/missions/index.d.ts'),
       join(distLibDir, 'types/ui/index.d.ts'),
+      join(distLibDir, 'types/kernels/index.d.ts'),
     ]
     const visitedDts = new Set<string>()
     const checkDtsGraph = (dtsPath: string) => {

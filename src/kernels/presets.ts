@@ -96,9 +96,102 @@ fn main(
 }
 `
 
+export const WGSL_COARSENED_4X4_SHADER = `// WebGPU Track · Step 3: 64×64 Workgroup + 4×4 Register-Coarsened GEMM (vec4<f32>)
+// 16×16 threads stage 64×16 (tileA) & 16×64 (tileB) in var<workgroup> SRAM while each
+// thread accumulates a 4×4 block in VGPR vec4<f32> registers — 64× fewer VRAM reads!
+struct Dims {
+  n: u32,
+  _pad0: u32,
+  _pad1: u32,
+  _pad2: u32,
+};
+
+const TILE: u32 = 16u;
+const WPT: u32 = 4u;
+const BLOCK: u32 = 64u; // TILE * WPT
+
+@group(0) @binding(0) var<uniform> dims: Dims;
+@group(0) @binding(1) var<storage, read> a: array<f32>;
+@group(0) @binding(2) var<storage, read> b: array<f32>;
+@group(0) @binding(3) var<storage, read_write> c: array<f32>;
+
+var<workgroup> tileA: array<f32, 1024>; // 64 rows × 16 cols (4 KiB)
+var<workgroup> tileB: array<f32, 1024>; // 16 rows × 64 cols (4 KiB)
+
+@compute @workgroup_size(16, 16, 1)
+fn main(
+  @builtin(workgroup_id) wid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+  let n = dims.n;
+  let localRow = lid.y;
+  let localCol = lid.x;
+  let tid = localRow * TILE + localCol;
+  let baseRow = wid.y * BLOCK + localRow * WPT;
+  let baseCol = wid.x * BLOCK + localCol * WPT;
+
+  var acc0 = vec4<f32>(0.0);
+  var acc1 = vec4<f32>(0.0);
+  var acc2 = vec4<f32>(0.0);
+  var acc3 = vec4<f32>(0.0);
+
+  let numTiles = (n + TILE - 1u) / TILE;
+
+  for (var t: u32 = 0u; t < numTiles; t = t + 1u) {
+    for (var ld: u32 = 0u; ld < 4u; ld = ld + 1u) {
+      let flat = tid * 4u + ld;
+      let gARow = wid.y * BLOCK + (flat / TILE);
+      let gACol = t * TILE + (flat % TILE);
+      if (gARow < n && gACol < n) {
+        tileA[flat] = a[gARow * n + gACol];
+      } else {
+        tileA[flat] = 0.0;
+      }
+
+      let gBRow = t * TILE + (flat / BLOCK);
+      let gBCol = wid.x * BLOCK + (flat % BLOCK);
+      if (gBRow < n && gBCol < n) {
+        tileB[flat] = b[gBRow * n + gBCol];
+      } else {
+        tileB[flat] = 0.0;
+      }
+    }
+
+    workgroupBarrier();
+
+    for (var k: u32 = 0u; k < TILE; k = k + 1u) {
+      let bBase = k * BLOCK + localCol * WPT;
+      let bVec = vec4<f32>(
+        tileB[bBase + 0u],
+        tileB[bBase + 1u],
+        tileB[bBase + 2u],
+        tileB[bBase + 3u],
+      );
+      acc0 = acc0 + tileA[(localRow * WPT + 0u) * TILE + k] * bVec;
+      acc1 = acc1 + tileA[(localRow * WPT + 1u) * TILE + k] * bVec;
+      acc2 = acc2 + tileA[(localRow * WPT + 2u) * TILE + k] * bVec;
+      acc3 = acc3 + tileA[(localRow * WPT + 3u) * TILE + k] * bVec;
+    }
+
+    workgroupBarrier();
+  }
+
+  for (var cOff: u32 = 0u; cOff < WPT; cOff = cOff + 1u) {
+    let outCol = baseCol + cOff;
+    if (outCol < n) {
+      if (baseRow + 0u < n) { c[(baseRow + 0u) * n + outCol] = acc0[cOff]; }
+      if (baseRow + 1u < n) { c[(baseRow + 1u) * n + outCol] = acc1[cOff]; }
+      if (baseRow + 2u < n) { c[(baseRow + 2u) * n + outCol] = acc2[cOff]; }
+      if (baseRow + 3u < n) { c[(baseRow + 3u) * n + outCol] = acc3[cOff]; }
+    }
+  }
+}
+`
+
 export const DEFAULT_WGSL_SOURCES: Readonly<Record<WebGpuKernelId, string>> = {
   wgsl_naive: WGSL_NAIVE_SHADER,
   wgsl_workgroup_tiled: WGSL_WORKGROUP_TILED_SHADER,
+  wgsl_coarsened_4x4: WGSL_COARSENED_4X4_SHADER,
 }
 
 const C_NAIVE_IJK = `// Freestanding wasm32 · Step 1: Naive i-j-k Dot-Product GEMM
@@ -266,10 +359,23 @@ export const KERNEL_PRESETS: readonly KernelPreset[] = [
     shortLabel: 'wgsl_tiled',
     stepNumber: 6,
     summary: 'Cooperative 16×16 shared-memory tiling cuts global VRAM reads 16× and climbs toward GPU compute roof.',
-    optimizationHint: 'Live-edit WGSL right in the buffer and re-run — accuracy is verified against FP64!',
+    optimizationHint: 'Advance to G3. wgsl_4x4 to coarsen each thread to a 4×4 vec4<f32> register tile!',
     supportedPrecisions: ['f32'],
     sourceLanguage: 'wgsl',
     sourceCode: WGSL_WORKGROUP_TILED_SHADER,
+    editable: true,
+  },
+  {
+    id: 'wgsl_coarsened_4x4',
+    backend: 'webgpu',
+    title: 'GPU 3. WGSL 64×64 + 4×4 Register-Coarsened',
+    shortLabel: 'wgsl_4x4',
+    stepNumber: 7,
+    summary: '16×16 threads stage 64×16 & 16×64 tiles in var<workgroup> SRAM while computing 4×4 vec4<f32> outputs/thread.',
+    optimizationHint: 'Live-edit WPT / tile math in WGSL and re-run — verified against the FP64 reference!',
+    supportedPrecisions: ['f32'],
+    sourceLanguage: 'wgsl',
+    sourceCode: WGSL_COARSENED_4X4_SHADER,
     editable: true,
   },
 ]

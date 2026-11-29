@@ -686,6 +686,7 @@ export async function mountSandbox(
       uiAbort.abort()
       mountedTedit?.destroy()
       unsubscribe()
+      session.dispose()
       root.innerHTML = ''
     },
   }

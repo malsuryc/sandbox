@@ -1,4 +1,6 @@
-const ht = `
+import { K as Fe, D as T, C as Ie, W as Be, c as Re, v as Le, d as ne, b as se, a as Ce, L as fe, f as ee, e as Me, g as _e, h as Ke, i as ke, j as Ge } from "./webgpu-runner.js";
+import { A as Ve, k as Ye, G as Je, l as Qe, m as Xe, n as Ze, o as et, p as tt, q as rt, r as at, s as st, t as it } from "./webgpu-runner.js";
+const ze = `
 .sb-root {
   --ink: var(--sb-ink, #252b32);
   --muted: var(--sb-muted, #6a727c);
@@ -737,895 +739,97 @@ const ht = `
     grid-template-columns: 1fr;
   }
 }
-`, kt = { f64: 1e-12, f32: 1e-5 };
-function yt(r) {
-  const e = r * r, a = new Float64Array(e), i = new Float64Array(e);
-  for (let n = 0; n < r; n++) {
-    const d = n * r;
-    for (let c = 0; c < r; c++) {
-      const l = d + c;
-      a[l] = Math.sin((n + 1) * 0.6180339887498949 + (c + 1) * 0.4142135623730951), i[l] = Math.cos((n + 1) * 0.7320508075688772 - (c + 1) * 0.31622776601683794);
-    }
-  }
-  return { a, b: i };
+`;
+function ie(a) {
+  return a.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
-function wt(r, e, a) {
-  const i = new Float64Array(a * a);
-  for (let n = 0; n < a; n++) {
-    const d = n * a;
-    for (let c = 0; c < a; c++) {
-      const l = r[d + c], p = c * a;
-      for (let u = 0; u < a; u++) i[d + u] = i[d + u] + l * e[p + u];
-    }
-  }
-  return i;
+function be(a) {
+  return a >= 100 ? String(Math.round(a)) : a >= 1 ? Number.isInteger(a) ? String(a) : a.toFixed(1) : a.toFixed(a < 0.2 ? 3 : 2).replace(/0+$/, "").replace(/\.$/, "");
 }
-function vt(r, e, a) {
-  const i = kt[a], n = e.length;
-  let d = 0, c = 0, l = 0, p = 0;
-  for (let k = 0; k < n; k++) {
-    const y = r[k], h = e[k];
-    if (!Number.isFinite(y)) {
-      p++;
-      continue;
-    }
-    const v = y - h, x = Math.abs(v);
-    x > l && (l = x), d += v * v, c += h * h;
-  }
-  const u = Math.sqrt(d), m = Math.sqrt(c), o = p > 0 ? Number.POSITIVE_INFINITY : m > 0 ? u / m : u;
-  return { precision: a, frobeniusRelError: o, threshold: i, maxAbsError: l, referenceFrobeniusNorm: m, diffFrobeniusNorm: u, nonFiniteCount: p, passed: p === 0 && o < i };
-}
-function xt(r, e, a) {
-  if (r.length === 0) throw new Error("computeTimingStats requires at least 1 timed sample");
-  const i = [...r].sort((y, h) => y - h), n = Math.floor(i.length / 2), d = i.length % 2 === 1 ? i[n] : 0.5 * (i[n - 1] + i[n]);
-  let c = 0;
-  for (const y of r) c += y;
-  const l = c / r.length;
-  let p = 0;
-  for (const y of r) {
-    const h = y - l;
-    p += h * h;
-  }
-  const u = r.length > 1 ? Math.sqrt(p / (r.length - 1)) : 0, m = 2 * e * e * e, o = Math.max(d, 1e-6), k = m / (o * 1e6);
-  return { warmupRuns: a, timedRuns: r.length, samplesMs: [...r], medianMs: d, meanMs: l, stdDevMs: u, minMs: i[0], maxMs: i[i.length - 1], flops: m, gflops: k };
-}
-function Bt(r) {
-  const e = r.replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, ""), a = /\bvar\s*<\s*workgroup\s*>/.test(e);
-  let i = 16;
-  const n = e.match(/\bconst\s+TILE(?:_SIZE)?\s*(?::\s*u32\s*)?=\s*(\d+)u?\b/i), d = e.match(/@workgroup_size\(\s*(\d+)u?(?:\s*,\s*(\d+)u?)?/);
-  n?.[1] ? i = Math.max(1, Number.parseInt(n[1], 10)) : d?.[1] && (i = Math.max(1, Number.parseInt(d[1], 10)));
-  let c = 1;
-  const l = e.match(/\bconst\s+(?:COARSE|WPT|REG_TILE)\s*(?::\s*u32\s*)?=\s*(\d+)u?\b/i);
-  return l?.[1] && (c = Math.max(1, Number.parseInt(l[1], 10))), { usesWorkgroupShared: a, detectedTileSize: i, threadCoarsening: c };
-}
-const he = 49152;
-function We(r, e, a, i) {
-  const n = typeof i == "string" ? { wgslSource: i } : i ?? {}, d = n.wgslSource, c = Math.max(4, Math.trunc(n.tileSize ?? 32)), l = e === "f64" ? 8 : 4, p = a * a * l, u = 3 * p, m = 2 * a * a * a;
-  switch (r) {
-    case "naive_ijk": {
-      const o = (a * a * a + 2 * a * a) * l;
-      return { effectiveBytes: o, arithmeticIntensity: m / o, layout: { kernelId: r, backend: "wasm-cpu", precision: e, n: a, elementBytes: l, singleMatrixBytes: p, totalFootprintBytes: u, loopOrder: "i → j → k (dot-product)", strideA: `stride-1 (${l} B contiguous)`, strideB: `stride-N (${a * l} B jump / iter)`, strideC: "register scalar → 1 store / N iters", tileShape: "None (unblocked)", vectorLanes: 1, tileWorkingSetBytes: (a + 1) * l * a, localityPattern: "strided-cache-thrash", notes: [`Inner k-loop jumps ${a * l} B per step across rows of B, wasting ${Math.max(0, 64 - l)} B of every 64 B cache line.`, "Single scalar accumulator creates a loop-carried FP add dependency chain."] } };
-    }
-    case "reordered_ikj": {
-      const o = (0.25 * a * a * a + 2 * a * a) * l;
-      return { effectiveBytes: o, arithmeticIntensity: m / o, layout: { kernelId: r, backend: "wasm-cpu", precision: e, n: a, elementBytes: l, singleMatrixBytes: p, totalFootprintBytes: u, loopOrder: "i → k → j (SAXPY row-broadcast)", strideA: "invariant scalar hoisted out of j-loop", strideB: `stride-1 (${l} B contiguous)`, strideC: `stride-1 (${l} B load+store)`, tileShape: `1 × ${a} row strip`, vectorLanes: 1, tileWorkingSetBytes: 2 * a * l, localityPattern: "unit-stride-stream", notes: [`Unit-stride streaming on B and C utilizes 100% of every 64 B cache line (${64 / l} ${e} elements/line).`, `Row C[i, 0..N) (${a * l} B) stays hot in L1d, but B (${te(p)}) still streams per i-row.`] } };
-    }
-    case "tiled_b32": {
-      const o = Math.min(c, a), k = 3 * o * o * l, y = k > he, h = y ? Math.max(4, o * (he / k) * 0.55) : o, v = (2 * a * a * a / h + 2 * a * a) * l;
-      return { effectiveBytes: v, arithmeticIntensity: m / v, layout: { kernelId: r, backend: "wasm-cpu", precision: e, n: a, elementBytes: l, singleMatrixBytes: p, totalFootprintBytes: u, loopOrder: `kk → ii → jj → 2×2 reg (B=${c})`, strideA: `${o}×${o} tile (2-row scalar broadcast)`, strideB: `stride-1 within ${o}-col tile (${o * l} B)`, strideC: "2×2 scalar accumulators (stored once / k-tile)", tileShape: `${o} × ${o} ${y ? "L2-spilling" : "L1"} block`, vectorLanes: 1, tileWorkingSetBytes: k, localityPattern: y ? "l1-spill-to-l2" : "l1-tiled-block", notes: y ? [`Three ${o}×${o} tiles require ${te(k)}, exceeding 48 KiB L1d — capacity misses spill to L2!`, "Shrink Tile B to 32 or 16 so all three tiles stay resident inside L1d cache."] : [`Three ${o}×${o} tiles occupy ${te(k)} — fitting inside a 32–48 KiB L1d cache.`, `Each tile element is reused ${o}× before eviction, lifting operational intensity to ${(m / v).toFixed(2)} FLOP/B.`] } };
-    }
-    case "simd128": {
-      const o = e === "f64" ? 2 : 4, k = o * 2, y = Math.min(c, a), h = 3 * y * y * l, v = h > he, x = v ? Math.max(8, y * (he / h) * 1.1) : Math.min(a, y * 2), B = Math.max(4 * p, (2 * a * a * a / x + 2 * a * a) * l);
-      return { effectiveBytes: B, arithmeticIntensity: m / B, layout: { kernelId: r, backend: "wasm-cpu", precision: e, n: a, elementBytes: l, singleMatrixBytes: p, totalFootprintBytes: u, loopOrder: `Tile ${c}×${c} + 4×${k} wasm_simd128`, strideA: `v128.load${e === "f64" ? "64" : "32"}_splat × 4 rows`, strideB: `2 × v128.load (${k} ${e} lanes / k)`, strideC: "8 × v128 register accumulators (stored once / k-tile)", tileShape: `${y}×${y} ${v ? "(L1 spill)" : "L1"} + 4×${k} v128 regs`, vectorLanes: o, tileWorkingSetBytes: h, localityPattern: v ? "l1-spill-to-l2" : "l1-tiled-simd128", notes: v ? [`Three ${y}×${y} tiles occupy ${te(h)}, overflowing 48 KiB L1d and throttling vector FMA feed from L2!`, `8×128-bit register accumulators still hide FMA latency, but B=32 (${te(3072 * l)}) keeps tiles hot in L1d.`] : [`Holds 8×128-bit SIMD accumulators (${4 * k} ${e} values) in registers across k, cutting C memory stores by ${y}×.`, `8 independent ${e === "f64" ? "f64x2" : "f32x4"} mul+add ops per k hide FMA pipeline latency and cross into the SIMD compute zone.`] } };
-    }
-    case "wgsl_naive":
-    case "wgsl_workgroup_tiled": {
-      const o = d ? Bt(d) : { usesWorkgroupShared: r === "wgsl_workgroup_tiled", detectedTileSize: 16, threadCoarsening: 1 };
-      if (!o.usesWorkgroupShared) {
-        const v = (2 * a * a * a + a * a) * l;
-        return { effectiveBytes: v, arithmeticIntensity: m / v, layout: { kernelId: r, backend: "webgpu", precision: e, n: a, elementBytes: l, singleMatrixBytes: p, totalFootprintBytes: u, loopOrder: "2D global (row, col) → k loop", strideA: "global storage broadcast (4 B along k)", strideB: `coalesced across local_id.x (${a * 4} B along k)`, strideC: "1 global storage write / thread", tileShape: `${o.detectedTileSize}×${o.detectedTileSize} threads (no shared mem)`, vectorLanes: 32, tileWorkingSetBytes: 0, localityPattern: "global-vram-naive", notes: [`Every thread fetches A and B directly from global storage buffers across all ${a} k-steps (I ≈ ${(m / v).toFixed(2)} FLOP/B).`, `Add var<workgroup> shared tiles + workgroupBarrier() to cut global VRAM reads by ${o.detectedTileSize}×.`] } };
-      }
-      const k = Math.min(a, o.detectedTileSize * o.threadCoarsening), y = (2 * a * a * a / k + 2 * a * a) * l, h = 2 * o.detectedTileSize * o.detectedTileSize * l;
-      return { effectiveBytes: y, arithmeticIntensity: m / y, layout: { kernelId: r, backend: "webgpu", precision: e, n: a, elementBytes: l, singleMatrixBytes: p, totalFootprintBytes: u, loopOrder: `workgroup tile (T=${o.detectedTileSize}) + workgroupBarrier()`, strideA: `coalesced load → var<workgroup> tileA[${o.detectedTileSize * o.detectedTileSize}]`, strideB: `coalesced load → var<workgroup> tileB[${o.detectedTileSize * o.detectedTileSize}]`, strideC: "private f32 register → 1 coalesced write", tileShape: `${o.detectedTileSize} × ${o.detectedTileSize} var<workgroup>`, vectorLanes: 32, tileWorkingSetBytes: h, localityPattern: "workgroup-shared-tile", notes: [`Uses ${te(h)} of on-chip var<workgroup> shared memory per workgroup.`, `Cooperative tile loads reuse every global f32 ${k}× before eviction (I = ${(m / y).toFixed(2)} FLOP/B).`] } };
-    }
-  }
-}
-function _t(r) {
-  const e = r.precision === "f32" ? 2 : 1, a = r.overrides?.peakBandwidthGBps ?? r.calibratedBandwidthGBps ?? 28, i = Math.max(4, a), n = 9 * e, d = 28 * e, c = r.overrides?.cpuSimdPeakGflops ?? Math.max(d, (r.observedSimdGflops ?? 0) * 1.18), l = r.overrides?.cpuScalarPeakGflops ?? Math.min(c * 0.45, Math.max(n, c / (2.2 * e))), p = r.overrides?.webgpuComputePeakGflops ?? Math.max(320, (r.observedWebGpuGflops ?? 0) * 1.25), u = r.backend === "webgpu" ? p : c;
-  return { peakBandwidthGBps: i, cpuScalarPeakGflops: l, cpuSimdPeakGflops: c, webgpuComputePeakGflops: p, activeComputePeakGflops: u, ridgePointFlopsPerByte: u / i, calibratedFromHardware: r.calibratedBandwidthGBps !== null };
-}
-function Ee(r) {
-  const e = r.ceilings.peakBandwidthGBps * r.arithmeticIntensity, a = r.ceilings.activeComputePeakGflops, i = Math.min(e, a), n = r.arithmeticIntensity < r.ceilings.ridgePointFlopsPerByte ? "memory-bound" : "compute-bound", d = i > 0 ? Math.min(100, r.gflops / i * 100) : 0;
-  return { runId: r.runId, kernelId: r.kernelId, label: r.label, backend: r.backend, precision: r.precision, n: r.n, arithmeticIntensity: r.arithmeticIntensity, effectiveBytes: r.effectiveBytes, flops: r.flops, gflops: r.gflops, roofBoundGflops: i, pctOfRoof: d, regime: n, passedAccuracy: r.passedAccuracy, isLatest: r.isLatest };
-}
-function te(r) {
-  return r < 1024 ? `${r} B` : r < 1024 * 1024 ? `${(r / 1024).toFixed(1)} KiB` : `${(r / (1024 * 1024)).toFixed(2)} MiB`;
-}
-const lt = `// WebGPU Track · Step 1: Naive Global-Memory GEMM (FP32)
-// Live-editable! Click "Run Kernel" (or Ctrl/Cmd+Enter) to recompile in milliseconds.
-struct Dims {
-  n: u32,
-  _pad0: u32,
-  _pad1: u32,
-  _pad2: u32,
-};
-
-@group(0) @binding(0) var<uniform> dims: Dims;
-@group(0) @binding(1) var<storage, read> a: array<f32>;
-@group(0) @binding(2) var<storage, read> b: array<f32>;
-@group(0) @binding(3) var<storage, read_write> c: array<f32>;
-
-@compute @workgroup_size(16, 16, 1)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let row = gid.y;
-  let col = gid.x;
-  let n = dims.n;
-  if (row >= n || col >= n) {
-    return;
-  }
-
-  var acc: f32 = 0.0;
-  for (var k: u32 = 0u; k < n; k = k + 1u) {
-    acc = acc + a[row * n + k] * b[k * n + col];
-  }
-  c[row * n + col] = acc;
-}
-`, ct = `// WebGPU Track · Step 2: 16×16 Shared-Memory Tiled GEMM (var<workgroup>)
-// Each 16×16 workgroup stages A & B tiles in on-chip SRAM, cutting VRAM reads 16×!
-struct Dims {
-  n: u32,
-  _pad0: u32,
-  _pad1: u32,
-  _pad2: u32,
-};
-
-const TILE: u32 = 16u;
-
-@group(0) @binding(0) var<uniform> dims: Dims;
-@group(0) @binding(1) var<storage, read> a: array<f32>;
-@group(0) @binding(2) var<storage, read> b: array<f32>;
-@group(0) @binding(3) var<storage, read_write> c: array<f32>;
-
-var<workgroup> tileA: array<f32, 256>;
-var<workgroup> tileB: array<f32, 256>;
-
-@compute @workgroup_size(16, 16, 1)
-fn main(
-  @builtin(global_invocation_id) gid: vec3<u32>,
-  @builtin(local_invocation_id) lid: vec3<u32>,
-) {
-  let row = gid.y;
-  let col = gid.x;
-  let localRow = lid.y;
-  let localCol = lid.x;
-  let n = dims.n;
-
-  var acc: f32 = 0.0;
-  let numTiles = (n + TILE - 1u) / TILE;
-
-  for (var t: u32 = 0u; t < numTiles; t = t + 1u) {
-    let aCol = t * TILE + localCol;
-    let bRow = t * TILE + localRow;
-
-    if (row < n && aCol < n) {
-      tileA[localRow * TILE + localCol] = a[row * n + aCol];
-    } else {
-      tileA[localRow * TILE + localCol] = 0.0;
-    }
-
-    if (bRow < n && col < n) {
-      tileB[localRow * TILE + localCol] = b[bRow * n + col];
-    } else {
-      tileB[localRow * TILE + localCol] = 0.0;
-    }
-
-    workgroupBarrier();
-
-    for (var k: u32 = 0u; k < TILE; k = k + 1u) {
-      acc = acc + tileA[localRow * TILE + k] * tileB[k * TILE + localCol];
-    }
-
-    workgroupBarrier();
-  }
-
-  if (row < n && col < n) {
-    c[row * n + col] = acc;
-  }
-}
-`, Pe = { wgsl_naive: lt, wgsl_workgroup_tiled: ct }, St = `// Freestanding wasm32 · Step 1: Naive i-j-k Dot-Product GEMM
-// Inner k-loop jumps N elements per step in B[k * N + j] → L1d cache thrashing.
-void gemm_naive_ijk(const scalar_t* restrict A,
-                    const scalar_t* restrict B,
-                    scalar_t* restrict C, int N) {
-  for (int i = 0; i < N; i++) {
-    for (int j = 0; j < N; j++) {
-      scalar_t sum = 0;
-      for (int k = 0; k < N; k++) {
-        sum += A[i * N + k] * B[k * N + j]; // B strides by N * sizeof(scalar_t)!
-      }
-      C[i * N + j] = sum;
-    }
-  }
-}`, $t = `// Freestanding wasm32 · Step 2: Loop-Reordered i-k-j SAXPY GEMM
-// Hoists A[i, k] into a register and streams B[k, 0..N) & C[i, 0..N) at unit stride.
-void gemm_reordered_ikj(const scalar_t* restrict A,
-                        const scalar_t* restrict B,
-                        scalar_t* restrict C, int N) {
-  zero_f(C, N * N);
-  for (int i = 0; i < N; i++) {
-    for (int k = 0; k < N; k++) {
-      const scalar_t aik = A[i * N + k];
-      for (int j = 0; j < N; j++) {
-        C[i * N + j] += aik * B[k * N + j]; // 100% 64B cache-line utilization
-      }
-    }
-  }
-}`, Pt = `// Freestanding wasm32 · Step 3: L1 Cache-Blocked 32×32 + 2×2 Scalar Register Tile
-// 3 tiles × 32² × 8B = 24 KiB fits inside L1d cache; 2×2 scalar regs cut C stores 32×.
-void gemm_tiled_b32(const scalar_t* restrict A,
-                    const scalar_t* restrict B,
-                    scalar_t* restrict C, int N) {
-  zero_f(C, N * N);
-  for (int kk = 0; kk < N; kk += 32)
-    for (int ii = 0; ii < N; ii += 32)
-      for (int jj = 0; jj < N; jj += 32)
-        for (int i = ii; i + 1 < min(ii + 32, N); i += 2)
-          for (int j = jj; j + 1 < min(jj + 32, N); j += 2) {
-            scalar_t c00 = C[i*N+j], c01 = C[i*N+j+1];
-            scalar_t c10 = C[(i+1)*N+j], c11 = C[(i+1)*N+j+1];
-            for (int k = kk; k < min(kk + 32, N); k++) {
-              scalar_t a0 = A[i*N+k], a1 = A[(i+1)*N+k];
-              scalar_t b0 = B[k*N+j], b1 = B[k*N+j+1];
-              c00 += a0 * b0; c01 += a0 * b1;
-              c10 += a1 * b0; c11 += a1 * b1;
-            }
-            C[i*N+j] = c00; C[i*N+j+1] = c01;
-            C[(i+1)*N+j] = c10; C[(i+1)*N+j+1] = c11;
-          } // (+ exact edge cleanup for odd N)
-}`, Mt = `// Freestanding wasm32 + simd128 · Step 4: L1 32×32 + 4×(2·v128) Micro-Kernel
-// 8 × 128-bit vector accumulators (f64x2 / f32x4) saturate dual FMA pipelines!
-#include <wasm_simd128.h>
-
-void gemm_simd128(const scalar_t* restrict A,
-                  const scalar_t* restrict B,
-                  scalar_t* restrict C, int N) {
-  zero_v128(C, N * N);
-  for (int kk = 0; kk < N; kk += 32)
-    for (int ii = 0; ii < N; ii += 32)
-      for (int jj = 0; jj < N; jj += 32)
-        for (int i = ii; i + 3 < min(ii + 32, N); i += 4)
-          for (int j = jj; j + 2*LANES <= min(jj + 32, N); j += 2*LANES) {
-            v128_t c00 = wasm_v128_load(&C[(i+0)*N + j]), c01 = wasm_v128_load(&C[(i+0)*N + j + LANES]);
-            v128_t c10 = wasm_v128_load(&C[(i+1)*N + j]), c11 = wasm_v128_load(&C[(i+1)*N + j + LANES]);
-            v128_t c20 = wasm_v128_load(&C[(i+2)*N + j]), c21 = wasm_v128_load(&C[(i+2)*N + j + LANES]);
-            v128_t c30 = wasm_v128_load(&C[(i+3)*N + j]), c31 = wasm_v128_load(&C[(i+3)*N + j + LANES]);
-            for (int k = kk; k < min(kk + 32, N); k++) {
-              v128_t b0 = wasm_v128_load(&B[k*N + j]);
-              v128_t b1 = wasm_v128_load(&B[k*N + j + LANES]);
-              v128_t a0 = wasm_v128_load_splat(&A[(i+0)*N + k]);
-              v128_t a1 = wasm_v128_load_splat(&A[(i+1)*N + k]);
-              v128_t a2 = wasm_v128_load_splat(&A[(i+2)*N + k]);
-              v128_t a3 = wasm_v128_load_splat(&A[(i+3)*N + k]);
-              c00 = vec_add(c00, vec_mul(a0, b0)); c01 = vec_add(c01, vec_mul(a0, b1));
-              c10 = vec_add(c10, vec_mul(a1, b0)); c11 = vec_add(c11, vec_mul(a1, b1));
-              c20 = vec_add(c20, vec_mul(a2, b0)); c21 = vec_add(c21, vec_mul(a2, b1));
-              c30 = vec_add(c30, vec_mul(a3, b0)); c31 = vec_add(c31, vec_mul(a3, b1));
-            }
-            wasm_v128_store(&C[(i+0)*N + j], c00); wasm_v128_store(&C[(i+0)*N + j + LANES], c01);
-            wasm_v128_store(&C[(i+1)*N + j], c10); wasm_v128_store(&C[(i+1)*N + j + LANES], c11);
-            wasm_v128_store(&C[(i+2)*N + j], c20); wasm_v128_store(&C[(i+2)*N + j + LANES], c21);
-            wasm_v128_store(&C[(i+3)*N + j], c30); wasm_v128_store(&C[(i+3)*N + j + LANES], c31);
-          }
-}`, Ct = [{ id: "naive_ijk", backend: "wasm-cpu", title: "1. Naive i-j-k (Cache-Thrashing)", shortLabel: "naive_ijk", stepNumber: 1, summary: "Classic textbook triple loop. Stride-N column walks on B thrash L1d/L2 cache lines.", optimizationHint: "Switch to reordered_ikj to eliminate stride-N jumps in B.", supportedPrecisions: ["f64", "f32"], sourceLanguage: "c-wasm-simd128", sourceCode: St, editable: !1 }, { id: "reordered_ikj", backend: "wasm-cpu", title: "2. Loop-Reordered i-k-j (Unit-Stride)", shortLabel: "reordered_ikj", stepNumber: 2, summary: "Hoists A[i,k] and streams B & C contiguously across 64 B cache lines.", optimizationHint: "Tile into 32×32 blocks so A, B, and C stay hot inside L1d cache.", supportedPrecisions: ["f64", "f32"], sourceLanguage: "c-wasm-simd128", sourceCode: $t, editable: !1 }, { id: "tiled_b32", backend: "wasm-cpu", title: "3. L1-Tiled 32×32 (Cache + 2×2 Regs)", shortLabel: "tiled_b32", stepNumber: 3, summary: "Blocks 32×32 submatrices (24 KiB FP64 / 12 KiB FP32) inside L1d with 2×2 scalar accumulators.", optimizationHint: "Vectorize inner micro-tile with 128-bit wasm_simd128 (f64x2 / f32x4).", supportedPrecisions: ["f64", "f32"], sourceLanguage: "c-wasm-simd128", sourceCode: Pt, editable: !1 }, { id: "simd128", backend: "wasm-cpu", title: "4. Wasm SIMD128 Micro-Kernel (v128)", shortLabel: "simd128", stepNumber: 4, summary: "L1 32×32 tiling + 8 × v128 register accumulators (4×4 FP64 / 4×8 FP32) saturating SIMD FMA.", optimizationHint: "Toggle FP64 → FP32 to double lanes/vector (f64x2 → f32x4), or try WebGPU WGSL!", supportedPrecisions: ["f64", "f32"], sourceLanguage: "c-wasm-simd128", sourceCode: Mt, editable: !1 }, { id: "wgsl_naive", backend: "webgpu", title: "GPU 1. WGSL Naive Global VRAM", shortLabel: "wgsl_naive", stepNumber: 5, summary: "2D compute grid where every invocation reads A and B directly from global storage buffers.", optimizationHint: "Stage 16×16 tiles into var<workgroup> shared SRAM with workgroupBarrier().", supportedPrecisions: ["f32"], sourceLanguage: "wgsl", sourceCode: lt, editable: !0 }, { id: "wgsl_workgroup_tiled", backend: "webgpu", title: "GPU 2. WGSL 16×16 var<workgroup> Tiled", shortLabel: "wgsl_tiled", stepNumber: 6, summary: "Cooperative 16×16 shared-memory tiling cuts global VRAM reads 16× and climbs toward GPU compute roof.", optimizationHint: "Live-edit WGSL right in the buffer and re-run — accuracy is verified against FP64!", supportedPrecisions: ["f32"], sourceLanguage: "wgsl", sourceCode: ct, editable: !0 }];
-function Lt(r, e, a) {
-  if (r.backend !== "wasm-cpu") return r.sourceCode;
-  const i = a === "f64" ? "double" : "float", n = a === "f64" ? 8 : 4, d = a === "f64" ? 2 : 4, c = 3 * e * e * n, l = c <= he ? "fits inside 48 KiB L1d" : "SPILLS 48 KiB L1d → L2 capacity misses!";
-  if (r.id === "tiled_b32") return `// Freestanding wasm32 · Step 3: Cache-Blocked ${e}×${e} + 2×2 Scalar Register Tile
-// 3 tiles × ${e}² × ${n}B = ${te(c)} (${l})
-typedef ${i} scalar_t;
-#define TILE_B ${e}
-
-void gemm_tiled(const scalar_t* restrict A,
-                const scalar_t* restrict B,
-                scalar_t* restrict C, int N) {
-  zero_f(C, N * N);
-  for (int kk = 0; kk < N; kk += TILE_B)
-    for (int ii = 0; ii < N; ii += TILE_B)
-      for (int jj = 0; jj < N; jj += TILE_B)
-        for (int i = ii; i + 1 < min(ii + TILE_B, N); i += 2)
-          for (int j = jj; j + 1 < min(jj + TILE_B, N); j += 2) {
-            scalar_t c00 = C[i*N+j], c01 = C[i*N+j+1];
-            scalar_t c10 = C[(i+1)*N+j], c11 = C[(i+1)*N+j+1];
-            for (int k = kk; k < min(kk + TILE_B, N); k++) {
-              scalar_t a0 = A[i*N+k], a1 = A[(i+1)*N+k];
-              scalar_t b0 = B[k*N+j], b1 = B[k*N+j+1];
-              c00 += a0 * b0; c01 += a0 * b1;
-              c10 += a1 * b0; c11 += a1 * b1;
-            }
-            C[i*N+j] = c00; C[i*N+j+1] = c01;
-            C[(i+1)*N+j] = c10; C[(i+1)*N+j+1] = c11;
-          } // (+ exact edge cleanup for odd N)
-}`;
-  if (r.id === "simd128") {
-    const p = a === "f64" ? "wasm_v128_load64_splat" : "wasm_v128_load32_splat", u = a === "f64" ? "wasm_f64x2_add" : "wasm_f32x4_add", m = a === "f64" ? "wasm_f64x2_mul" : "wasm_f32x4_mul";
-    return `// Freestanding wasm32 + simd128 · Step 4: Tile ${e}×${e} + 4×${d * 2} v128 Micro-Kernel
-// 3 tiles = ${te(c)} (${l}) · 8 × v128 (${d * 8} ${a} accumulators)
-#include <wasm_simd128.h>
-typedef ${i} scalar_t;
-#define TILE_B ${e}
-#define LANES ${d}
-
-void gemm_simd128(const scalar_t* restrict A,
-                  const scalar_t* restrict B,
-                  scalar_t* restrict C, int N) {
-  zero_v128(C, N * N);
-  for (int kk = 0; kk < N; kk += TILE_B)
-    for (int ii = 0; ii < N; ii += TILE_B)
-      for (int jj = 0; jj < N; jj += TILE_B)
-        for (int i = ii; i + 3 < min(ii + TILE_B, N); i += 4)
-          for (int j = jj; j + 2*LANES <= min(jj + TILE_B, N); j += 2*LANES) {
-            v128_t c00 = wasm_v128_load(&C[(i+0)*N + j]), c01 = wasm_v128_load(&C[(i+0)*N + j + LANES]);
-            v128_t c10 = wasm_v128_load(&C[(i+1)*N + j]), c11 = wasm_v128_load(&C[(i+1)*N + j + LANES]);
-            v128_t c20 = wasm_v128_load(&C[(i+2)*N + j]), c21 = wasm_v128_load(&C[(i+2)*N + j + LANES]);
-            v128_t c30 = wasm_v128_load(&C[(i+3)*N + j]), c31 = wasm_v128_load(&C[(i+3)*N + j + LANES]);
-            for (int k = kk; k < min(kk + TILE_B, N); k++) {
-              v128_t b0 = wasm_v128_load(&B[k*N + j]);
-              v128_t b1 = wasm_v128_load(&B[k*N + j + LANES]);
-              v128_t a0 = ${p}(&A[(i+0)*N + k]);
-              v128_t a1 = ${p}(&A[(i+1)*N + k]);
-              v128_t a2 = ${p}(&A[(i+2)*N + k]);
-              v128_t a3 = ${p}(&A[(i+3)*N + k]);
-              c00 = ${u}(c00, ${m}(a0, b0)); c01 = ${u}(c01, ${m}(a0, b1));
-              c10 = ${u}(c10, ${m}(a1, b0)); c11 = ${u}(c11, ${m}(a1, b1));
-              c20 = ${u}(c20, ${m}(a2, b0)); c21 = ${u}(c21, ${m}(a2, b1));
-              c30 = ${u}(c30, ${m}(a3, b0)); c31 = ${u}(c31, ${m}(a3, b1));
-            }
-            wasm_v128_store(&C[(i+0)*N + j], c00); wasm_v128_store(&C[(i+0)*N + j + LANES], c01);
-            wasm_v128_store(&C[(i+1)*N + j], c10); wasm_v128_store(&C[(i+1)*N + j + LANES], c11);
-            wasm_v128_store(&C[(i+2)*N + j], c20); wasm_v128_store(&C[(i+2)*N + j + LANES], c21);
-            wasm_v128_store(&C[(i+3)*N + j], c30); wasm_v128_store(&C[(i+3)*N + j + LANES], c31);
-          }
-}`;
-  }
-  return `typedef ${i} scalar_t;
-
-${r.sourceCode}`;
-}
-function Ge(r) {
-  return r.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-function Xe(r) {
-  return r >= 100 ? String(Math.round(r)) : r >= 1 ? Number.isInteger(r) ? String(r) : r.toFixed(1) : r.toFixed(r < 0.2 ? 3 : 2).replace(/0+$/, "").replace(/\.$/, "");
-}
-function Ft(r, e = {}) {
-  const { ceilings: a, points: i } = r;
-  let n = 0.125, d = 32;
-  for (const w of i) w.arithmeticIntensity < n * 1.15 && (n = Math.min(n, w.arithmeticIntensity * 0.75)), w.arithmeticIntensity > d * 0.85 && (d = Math.max(d, w.arithmeticIntensity * 1.35));
-  e.projectedIntensity !== void 0 && (n = Math.min(n, e.projectedIntensity * 0.75), d = Math.max(d, e.projectedIntensity * 1.35)), d = Math.max(d, a.ridgePointFlopsPerByte * 2.4);
-  let c = 0.5, l = Math.max(a.activeComputePeakGflops * 1.55, 64);
-  for (const w of i) w.gflops > 0 && (c = Math.min(c, w.gflops * 0.65), l = Math.max(l, w.gflops * 1.45));
+function Ee(a, e = {}) {
+  const { ceilings: r, points: s } = a;
+  let l = 0.125, o = 32;
+  for (const n of s) n.arithmeticIntensity < l * 1.15 && (l = Math.min(l, n.arithmeticIntensity * 0.75)), n.arithmeticIntensity > o * 0.85 && (o = Math.max(o, n.arithmeticIntensity * 1.35));
+  e.projectedIntensity !== void 0 && (l = Math.min(l, e.projectedIntensity * 0.75), o = Math.max(o, e.projectedIntensity * 1.35)), o = Math.max(o, r.ridgePointFlopsPerByte * 2.4);
+  let c = 0.5, b = Math.max(r.activeComputePeakGflops * 1.55, 64);
+  for (const n of s) n.gflops > 0 && (c = Math.min(c, n.gflops * 0.65), b = Math.max(b, n.gflops * 1.45));
   c = Math.max(0.05, c);
-  const p = Math.log10(n), u = Math.log10(d), m = Math.log10(c), o = Math.log10(l), k = (w) => {
-    const T = Math.max(n, Math.min(d, w));
-    return 56 + (Math.log10(T) - p) / (u - p) * 542;
-  }, y = (w) => {
-    const T = Math.max(c, Math.min(l, w));
-    return 252 - (Math.log10(T) - m) / (o - m) * 230;
-  }, h = [0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64].filter((w) => w >= n && w <= d), v = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1e3, 2e3].filter((w) => w >= c && w <= l), x = a.ridgePointFlopsPerByte, B = k(x), P = y(a.activeComputePeakGflops), M = Math.min(a.peakBandwidthGBps * n, a.activeComputePeakGflops), A = k(n), N = y(M), S = k(d), C = Math.max(A, Math.min(S, B)), W = `${A.toFixed(1)},${N.toFixed(1)} ${C.toFixed(1)},${P.toFixed(1)} ${S.toFixed(1)},${P.toFixed(1)}`, $ = a.cpuScalarPeakGflops > c && a.cpuScalarPeakGflops < a.activeComputePeakGflops * 0.85, D = a.cpuScalarPeakGflops / a.peakBandwidthGBps, q = k(Math.max(n, D)), G = y(a.cpuScalarPeakGflops), K = i.filter((w) => w.gflops > 0), H = K.length >= 2 ? K.map((w) => `${k(w.arithmeticIntensity).toFixed(1)},${y(w.gflops).toFixed(1)}`).join(" ") : "", L = [...h.map((w) => {
-    const T = k(w).toFixed(1);
-    return `<line x1="${T}" y1="22" x2="${T}" y2="252" class="ka-rf-grid" />
-              <text x="${T}" y="267" text-anchor="middle" class="ka-rf-tick">${Xe(w)}</text>`;
-  }), ...v.map((w) => {
-    const T = y(w).toFixed(1);
-    return `<line x1="56" y1="${T}" x2="598" y2="${T}" class="ka-rf-grid" />
-              <text x="49" y="${(Number(T) + 3.5).toFixed(1)}" text-anchor="end" class="ka-rf-tick">${Xe(w)}</text>`;
+  const x = Math.log10(l), p = Math.log10(o), m = Math.log10(c), i = Math.log10(b), v = (n) => {
+    const $ = Math.max(l, Math.min(o, n));
+    return 56 + (Math.log10($) - x) / (p - x) * 542;
+  }, S = (n) => {
+    const $ = Math.max(c, Math.min(b, n));
+    return 252 - (Math.log10($) - m) / (i - m) * 230;
+  }, g = [0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64].filter((n) => n >= l && n <= o), w = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1e3, 2e3].filter((n) => n >= c && n <= b), P = r.ridgePointFlopsPerByte, K = v(P), L = S(r.activeComputePeakGflops), C = Math.min(r.peakBandwidthGBps * l, r.activeComputePeakGflops), I = v(l), E = S(C), M = v(o), B = Math.max(I, Math.min(M, K)), O = `${I.toFixed(1)},${E.toFixed(1)} ${B.toFixed(1)},${L.toFixed(1)} ${M.toFixed(1)},${L.toFixed(1)}`, f = r.cpuScalarPeakGflops > c && r.cpuScalarPeakGflops < r.activeComputePeakGflops * 0.85, _ = r.cpuScalarPeakGflops / r.peakBandwidthGBps, U = v(Math.max(l, _)), W = S(r.cpuScalarPeakGflops), G = s.filter((n) => n.gflops > 0), N = G.length >= 2 ? G.map((n) => `${v(n.arithmeticIntensity).toFixed(1)},${S(n.gflops).toFixed(1)}`).join(" ") : "", q = [...g.map((n) => {
+    const $ = v(n).toFixed(1);
+    return `<line x1="${$}" y1="22" x2="${$}" y2="252" class="ka-rf-grid" />
+              <text x="${$}" y="267" text-anchor="middle" class="ka-rf-tick">${be(n)}</text>`;
+  }), ...w.map((n) => {
+    const $ = S(n).toFixed(1);
+    return `<line x1="56" y1="${$}" x2="598" y2="${$}" class="ka-rf-grid" />
+              <text x="49" y="${(Number($) + 3.5).toFixed(1)}" text-anchor="end" class="ka-rf-tick">${be(n)}</text>`;
   })].join(`
-`), V = e.projectedIntensity !== void 0 ? (() => {
-    const w = k(e.projectedIntensity).toFixed(1);
-    return `<line x1="${w}" y1="22" x2="${w}" y2="252" class="ka-rf-projected" />
-                  <text x="${w}" y="246" text-anchor="middle" class="ka-rf-proj-label">I=${e.projectedIntensity.toFixed(2)}</text>`;
-  })() : "", re = K.map((w, T) => {
-    const J = k(w.arithmeticIntensity), Q = y(w.gflops), ae = w.passedAccuracy ? w.backend === "webgpu" ? "gpu" : w.regime === "compute-bound" ? "compute" : "memory" : "bad", le = T % 2 === 0 ? -10 : 15, me = J > 503 ? "end" : J < 111 ? "start" : "middle", ce = `${w.label} (${w.precision.toUpperCase()}, N=${w.n}) — I=${w.arithmeticIntensity.toFixed(2)} FLOP/B, ${w.gflops.toFixed(2)} GFLOP/s (${w.pctOfRoof.toFixed(0)}% of roof, ${w.regime})`;
+`), y = e.projectedIntensity !== void 0 ? (() => {
+    const n = v(e.projectedIntensity).toFixed(1);
+    return `<line x1="${n}" y1="22" x2="${n}" y2="252" class="ka-rf-projected" />
+                  <text x="${n}" y="246" text-anchor="middle" class="ka-rf-proj-label">I=${e.projectedIntensity.toFixed(2)}</text>`;
+  })() : "", te = G.map((n, $) => {
+    const A = v(n.arithmeticIntensity), H = S(n.gflops), re = n.passedAccuracy ? n.backend === "webgpu" ? "gpu" : n.regime === "compute-bound" ? "compute" : "memory" : "bad", V = $ % 2 === 0 ? -10 : 15, Q = A > 503 ? "end" : A < 111 ? "start" : "middle", Y = `${n.label} (${n.precision.toUpperCase()}, N=${n.n}) — I=${n.arithmeticIntensity.toFixed(2)} FLOP/B, ${n.gflops.toFixed(2)} GFLOP/s (${n.pctOfRoof.toFixed(0)}% of roof, ${n.regime})`;
     return `
-        <g class="ka-rf-point" data-tone="${ae}" data-latest="${w.isLatest}" data-kernel="${Ge(w.kernelId)}">
-          <title>${Ge(ce)}</title>
-          ${w.isLatest ? `<circle cx="${J.toFixed(1)}" cy="${Q.toFixed(1)}" r="9.5" class="ka-rf-ring" />` : ""}
-          <circle cx="${J.toFixed(1)}" cy="${Q.toFixed(1)}" r="${w.isLatest ? "5.2" : "4.2"}" class="ka-rf-dot" />
-          <text x="${J.toFixed(1)}" y="${(Q + le).toFixed(1)}" text-anchor="${me}" class="ka-rf-pt-label">${Ge(w.label)} (${w.gflops.toFixed(1)})</text>
+        <g class="ka-rf-point" data-tone="${re}" data-latest="${n.isLatest}" data-kernel="${ie(n.kernelId)}">
+          <title>${ie(Y)}</title>
+          ${n.isLatest ? `<circle cx="${A.toFixed(1)}" cy="${H.toFixed(1)}" r="9.5" class="ka-rf-ring" />` : ""}
+          <circle cx="${A.toFixed(1)}" cy="${H.toFixed(1)}" r="${n.isLatest ? "5.2" : "4.2"}" class="ka-rf-dot" />
+          <text x="${A.toFixed(1)}" y="${(H + V).toFixed(1)}" text-anchor="${Q}" class="ka-rf-pt-label">${ie(n.label)} (${n.gflops.toFixed(1)})</text>
         </g>
       `;
   }).join(`
 `);
   return `
     <svg class="ka-roofline-svg" viewBox="0 0 620 290" role="img" aria-label="Log-log Roofline plot of Operational Intensity (FLOP/Byte) versus Throughput (GFLOP/s)">
-      <rect x="56" y="22" width="${Math.max(0, C - 56).toFixed(1)}" height="230" class="ka-rf-zone-mem" />
-      <rect x="${C.toFixed(1)}" y="22" width="${Math.max(0, 598 - C).toFixed(1)}" height="230" class="ka-rf-zone-comp" />
-      ${L}
+      <rect x="56" y="22" width="${Math.max(0, B - 56).toFixed(1)}" height="230" class="ka-rf-zone-mem" />
+      <rect x="${B.toFixed(1)}" y="22" width="${Math.max(0, 598 - B).toFixed(1)}" height="230" class="ka-rf-zone-comp" />
+      ${q}
       <rect x="56" y="22" width="542" height="230" class="ka-rf-frame" />
 
-      <line x1="${C.toFixed(1)}" y1="22" x2="${C.toFixed(1)}" y2="252" class="ka-rf-ridge" />
-      <text x="${(C + 5).toFixed(1)}" y="35" class="ka-rf-ridge-label">Ridge I*=${x.toFixed(2)}</text>
+      <line x1="${B.toFixed(1)}" y1="22" x2="${B.toFixed(1)}" y2="252" class="ka-rf-ridge" />
+      <text x="${(B + 5).toFixed(1)}" y="35" class="ka-rf-ridge-label">Ridge I*=${P.toFixed(2)}</text>
 
-      ${$ ? `<line x1="${q.toFixed(1)}" y1="${G.toFixed(1)}" x2="${S.toFixed(1)}" y2="${G.toFixed(1)}" class="ka-rf-scalar" />
-             <text x="${(S - 4).toFixed(1)}" y="${(G - 4).toFixed(1)}" text-anchor="end" class="ka-rf-scalar-label">Scalar roof ${a.cpuScalarPeakGflops.toFixed(1)} GFLOP/s</text>` : ""}
+      ${f ? `<line x1="${U.toFixed(1)}" y1="${W.toFixed(1)}" x2="${M.toFixed(1)}" y2="${W.toFixed(1)}" class="ka-rf-scalar" />
+             <text x="${(M - 4).toFixed(1)}" y="${(W - 4).toFixed(1)}" text-anchor="end" class="ka-rf-scalar-label">Scalar roof ${r.cpuScalarPeakGflops.toFixed(1)} GFLOP/s</text>` : ""}
 
-      <polyline points="${W}" class="ka-rf-envelope" />
-      <text x="${64 .toFixed(1)}" y="${Math.max(36, N - 6).toFixed(1)}" class="ka-rf-roof-label">BW ${a.peakBandwidthGBps.toFixed(1)} GB/s × I</text>
-      <text x="${(S - 5).toFixed(1)}" y="${Math.max(35, P - 5).toFixed(1)}" text-anchor="end" class="ka-rf-roof-label">Peak ${a.activeComputePeakGflops.toFixed(1)} GFLOP/s</text>
+      <polyline points="${O}" class="ka-rf-envelope" />
+      <text x="${64 .toFixed(1)}" y="${Math.max(36, E - 6).toFixed(1)}" class="ka-rf-roof-label">BW ${r.peakBandwidthGBps.toFixed(1)} GB/s × I</text>
+      <text x="${(M - 5).toFixed(1)}" y="${Math.max(35, L - 5).toFixed(1)}" text-anchor="end" class="ka-rf-roof-label">Peak ${r.activeComputePeakGflops.toFixed(1)} GFLOP/s</text>
 
-      ${V}
-      ${H ? `<polyline points="${H}" class="ka-rf-trajectory" />` : ""}
-      ${re}
+      ${y}
+      ${N ? `<polyline points="${N}" class="ka-rf-trajectory" />` : ""}
+      ${te}
 
       <text x="${56 + 542 / 2}" y="284" text-anchor="middle" class="ka-rf-axis-title">Operational Intensity I (FLOP / Byte, log₁₀)</text>
       <text x="15" y="${22 + 230 / 2}" text-anchor="middle" transform="rotate(-90 15 ${22 + 230 / 2})" class="ka-rf-axis-title">Sustained GFLOP/s (log₁₀)</text>
     </svg>
   `.trim();
 }
-const pe = 127, je = 125, Ae = 124, dt = 123;
-function E(r) {
-  let e = r >>> 0;
-  const a = [];
-  do {
-    let i = e & 127;
-    e >>>= 7, e !== 0 && (i |= 128), a.push(i);
-  } while (e !== 0);
-  return a;
+function J(a) {
+  return a === "wgsl_naive" || a === "wgsl_workgroup_tiled" || a === "wgsl_coarsened_4x4";
 }
-function Nt(r) {
-  let e = r | 0;
-  const a = [];
-  let i = !0;
-  for (; i; ) {
-    let n = e & 127;
-    e >>= 7;
-    const d = (n & 64) !== 0;
-    e === 0 && !d || e === -1 && d ? i = !1 : n |= 128, a.push(n);
-  }
-  return a;
+function oe(a, e = 32) {
+  return a !== void 0 && ke.includes(a) ? a : e;
 }
-function Te(r) {
-  const e = new TextEncoder().encode(r);
-  return [...E(e.length), ...e];
+function ge(a, e) {
+  return a.id === "tiled_b32" ? e === 32 ? "tiled_b32" : `tiled_b${e}` : a.id === "simd128" ? e === 32 ? "simd128" : `simd128_b${e}` : a.shortLabel;
 }
-function Me(r, e) {
-  return [r, ...E(e.length), ...e];
-}
-function It(r) {
-  const e = new ArrayBuffer(4);
-  return new DataView(e).setFloat32(0, r, !0), [67, ...new Uint8Array(e)];
-}
-function De(r) {
-  const e = new ArrayBuffer(8);
-  return new DataView(e).setFloat64(0, r, !0), [68, ...new Uint8Array(e)];
-}
-const t = (r) => [32, ...E(r)], s = (r) => [33, ...E(r)], g = (r) => [65, ...Nt(r)], jt = 72, ke = 74, R = 78, b = 106, Be = 107, X = 108, U = 116, At = 27;
-function fe(r, e = []) {
-  return [253, ...E(r), ...e];
-}
-function ee(r, e = 0) {
-  return fe(0, [...E(r), ...E(e)]);
-}
-function se(r, e = 0) {
-  return fe(11, [...E(r), ...E(e)]);
-}
-function Rt(r, e = 0) {
-  return r ? fe(10, [3, ...E(e)]) : fe(9, [2, ...E(e)]);
-}
-const Et = () => fe(12, new Array(16).fill(0));
-function O(r, e = 0) {
-  return r ? [43, 3, ...E(e)] : [42, 2, ...E(e)];
-}
-function ne(r, e = 0) {
-  return r ? [57, 3, ...E(e)] : [56, 2, ...E(e)];
-}
-const ut = (r) => r ? De(0) : It(0), de = (r) => r ? 160 : 146, ue = (r) => r ? 162 : 148, Ke = (r) => fe(r ? 240 : 228), Oe = (r) => fe(r ? 242 : 230);
-function j(r, e) {
-  return [2, 64, 3, 64, ...r, 13, 1, ...e, 12, 0, 11, 11];
-}
-function Le(r) {
-  return [2, 64, ...t(r), ...g(0), ke, 13, 0, 15, 11];
-}
-function xe(r, e, a) {
-  const i = [...t(r), ...g(e), b];
-  return [...i, ...t(a), ...i, ...t(a), jt, At];
-}
-function qe(r, e, a, i, n, d, c) {
-  const l = c ? 8 : 4, p = c ? 3 : 2;
-  return [...t(r), ...s(i), ...t(r), ...t(e), ...t(a), X, b, ...s(n), ...t(n), ...g(16), Be, ...s(d), ...j([...t(i), ...t(d), ke], [...t(i), ...Et(), ...se(p, 0), ...t(i), ...g(16), b, ...s(i)]), ...j([...t(i), ...t(n), R], [...t(i), ...ut(c), ...ne(c, 0), ...t(i), ...g(l), b, ...s(i)])];
-}
-function Fe(r, e) {
-  const a = [...E(r.length), ...r.flatMap(([i, n]) => [...E(i), n]), ...e, 11];
-  return [...E(a.length), ...a];
-}
-function Je(r) {
-  const e = r ? 3 : 2, a = r ? 8 : 4, i = 0, n = 1, d = 2, c = 3, l = 4, p = 5, u = 6, m = 7, o = 8, k = 9, y = 10, h = 11, v = [...Le(c), ...t(c), ...g(e), U, ...s(m), ...g(0), ...s(l), ...j([...t(l), ...t(c), R], [...t(i), ...t(l), ...t(m), X, b, ...s(o), ...g(0), ...s(p), ...j([...t(p), ...t(c), R], [...ut(r), ...s(h), ...t(o), ...s(k), ...t(n), ...t(p), ...g(e), U, b, ...s(y), ...g(0), ...s(u), ...j([...t(u), ...t(c), R], [...t(h), ...t(k), ...O(r), ...t(y), ...O(r), ue(r), de(r), ...s(h), ...t(k), ...g(a), b, ...s(k), ...t(y), ...t(m), b, ...s(y), ...t(u), ...g(1), b, ...s(u)]), ...t(d), ...t(l), ...t(m), X, b, ...t(p), ...g(e), U, b, ...t(h), ...ne(r), ...t(p), ...g(1), b, ...s(p)]), ...t(l), ...g(1), b, ...s(l)])];
-  return Fe([[7, pe], [1, r ? Ae : je]], v);
-}
-function Ze(r) {
-  const e = r ? 3 : 2, a = r ? 8 : 4, i = 0, n = 1, d = 2, c = 3, l = 4, p = 5, u = 6, m = 7, o = 8, k = 9, y = 10, h = 11, v = 12, x = [...Le(c), ...t(c), ...g(e), U, ...s(m), ...qe(d, c, m, o, y, h, r), ...g(0), ...s(l), ...j([...t(l), ...t(c), R], [...g(0), ...s(p), ...j([...t(p), ...t(c), R], [...t(i), ...t(l), ...t(m), X, b, ...t(p), ...g(e), U, b, ...O(r), ...s(v), ...t(n), ...t(p), ...t(m), X, b, ...s(o), ...t(d), ...t(l), ...t(m), X, b, ...s(k), ...g(0), ...s(u), ...j([...t(u), ...t(c), R], [...t(k), ...t(k), ...O(r), ...t(v), ...t(o), ...O(r), ue(r), de(r), ...ne(r), ...t(o), ...g(a), b, ...s(o), ...t(k), ...g(a), b, ...s(k), ...t(u), ...g(1), b, ...s(u)]), ...t(p), ...g(1), b, ...s(p)]), ...t(l), ...g(1), b, ...s(l)])];
-  return Fe([[8, pe], [1, r ? Ae : je]], x);
-}
-function Qe(r, e = 32) {
-  const a = r ? 3 : 2, i = r ? 8 : 4, n = 0, d = 1, c = 2, l = 3, p = 4, u = 5, m = 6, o = 7, k = 8, y = 9, h = 10, v = 11, x = 12, B = 13, P = 14, M = 15, A = 16, N = 17, S = 18, C = 19, W = 20, $ = 21, D = 22, q = 23, G = 24, K = 25, H = 26, L = 27, V = 28, re = 29, w = 30, T = (Q, ae) => [...t(u), ...s(v), ...j([...t(v), ...t(k), R], [...t(n), ...t(Q), ...t(B), X, b, ...t(v), ...g(a), U, b, ...O(r), ...s(L), ...t(d), ...t(v), ...t(B), X, b, ...t(ae), ...g(a), U, b, ...s(P), ...t(c), ...t(Q), ...t(B), X, b, ...t(ae), ...g(a), U, b, ...s(M), ...t(ae), ...s(x), ...j([...t(x), ...t(y), R], [...t(M), ...t(M), ...O(r), ...t(L), ...t(P), ...O(r), ue(r), de(r), ...ne(r), ...t(P), ...g(i), b, ...s(P), ...t(M), ...g(i), b, ...s(M), ...t(x), ...g(1), b, ...s(x)]), ...t(v), ...g(1), b, ...s(v)])], J = [...Le(l), ...t(l), ...g(a), U, ...s(B), ...qe(c, l, B, P, $, D, r), ...g(0), ...s(u), ...j([...t(u), ...t(l), R], [...xe(u, e, l), ...s(k), ...g(0), ...s(p), ...j([...t(p), ...t(l), R], [...xe(p, e, l), ...s(o), ...t(o), ...g(2), Be, ...s(C), ...g(0), ...s(m), ...j([...t(m), ...t(l), R], [...xe(m, e, l), ...s(y), ...t(y), ...g(2), Be, ...s(W), ...t(p), ...s(h), ...j([...t(h), ...t(C), ke], [...t(m), ...s(x), ...j([...t(x), ...t(W), ke], [...t(c), ...t(h), ...t(B), X, b, ...t(x), ...g(a), U, b, ...s(M), ...t(M), ...t(B), b, ...s(A), ...t(M), ...O(r, 0), ...s(q), ...t(M), ...O(r, i), ...s(G), ...t(A), ...O(r, 0), ...s(K), ...t(A), ...O(r, i), ...s(H), ...t(n), ...t(h), ...t(B), X, b, ...t(u), ...g(a), U, b, ...s(N), ...t(N), ...t(B), b, ...s(S), ...t(d), ...t(u), ...t(B), X, b, ...t(x), ...g(a), U, b, ...s(P), ...t(u), ...s(v), ...j([...t(v), ...t(k), R], [...t(N), ...O(r, 0), ...s(L), ...t(S), ...O(r, 0), ...s(V), ...t(P), ...O(r, 0), ...s(re), ...t(P), ...O(r, i), ...s(w), ...t(q), ...t(L), ...t(re), ue(r), de(r), ...s(q), ...t(G), ...t(L), ...t(w), ue(r), de(r), ...s(G), ...t(K), ...t(V), ...t(re), ue(r), de(r), ...s(K), ...t(H), ...t(V), ...t(w), ue(r), de(r), ...s(H), ...t(N), ...g(i), b, ...s(N), ...t(S), ...g(i), b, ...s(S), ...t(P), ...t(B), b, ...s(P), ...t(v), ...g(1), b, ...s(v)]), ...t(M), ...t(q), ...ne(r, 0), ...t(M), ...t(G), ...ne(r, i), ...t(A), ...t(K), ...ne(r, 0), ...t(A), ...t(H), ...ne(r, i), ...t(x), ...g(2), b, ...s(x)]), 2, 64, ...t(x), ...t(y), R, 13, 0, ...t(x), ...s($), ...T(h, $), ...t(h), ...g(1), b, ...s(D), ...T(D, $), 11, ...t(h), ...g(2), b, ...s(h)]), ...j([...t(h), ...t(o), R], [...T(h, m), ...t(h), ...g(1), b, ...s(h)]), ...t(m), ...g(e), b, ...s(m)]), ...t(p), ...g(e), b, ...s(p)]), ...t(u), ...g(e), b, ...s(u)])];
-  return Fe([[19, pe], [8, r ? Ae : je]], J);
-}
-function et(r, e = 32) {
-  const a = r ? 3 : 2, i = r ? 8 : 4, n = r ? 3 : 2, d = r ? 4 : 8, c = 0, l = 1, p = 2, u = 3, m = 4, o = 5, k = 6, y = 7, h = 8, v = 9, x = 10, B = 11, P = 12, M = 13, A = 14, N = 15, S = 16, C = 17, W = 18, $ = 19, D = 20, q = 21, G = 22, K = 23, H = 24, L = 25, V = 26, re = 27, w = 28, T = 29, J = 30, Q = 31, ae = 32, le = 33, me = 34, ce = 35, _e = 36, Se = 37, $e = 38, ge = 39, ye = 40, we = (F, Y, oe) => [...t(F), ...Rt(r, 0), ...s(ye), ...t(Y), ...t(ye), ...t($e), ...Oe(r), ...Ke(r), ...s(Y), ...t(oe), ...t(ye), ...t(ge), ...Oe(r), ...Ke(r), ...s(oe)], f = (F, Y) => [...t(o), ...s(P), ...j([...t(P), ...t(h), R], [...t(c), ...t(F), ...t(S), X, b, ...t(P), ...g(a), U, b, ...O(r), ...s(T), ...t(l), ...t(P), ...t(S), X, b, ...t(Y), ...g(a), U, b, ...s(C), ...t(p), ...t(F), ...t(S), X, b, ...t(Y), ...g(a), U, b, ...s(w), ...t(Y), ...s(N), ...j([...t(N), ...t(v), R], [...t(w), ...t(w), ...O(r), ...t(T), ...t(C), ...O(r), ue(r), de(r), ...ne(r), ...t(C), ...g(i), b, ...s(C), ...t(w), ...g(i), b, ...s(w), ...t(N), ...g(1), b, ...s(N)]), ...t(P), ...g(1), b, ...s(P)])], _ = [...Le(u), ...t(u), ...g(a), U, ...s(S), ...qe(p, u, S, C, V, re, r), ...g(0), ...s(o), ...j([...t(o), ...t(u), R], [...xe(o, e, u), ...s(h), ...g(0), ...s(m), ...j([...t(m), ...t(u), R], [...xe(m, e, u), ...s(y), ...t(y), ...g(4), Be, ...s(V), ...g(0), ...s(k), ...j([...t(k), ...t(u), R], [...xe(k, e, u), ...s(v), ...t(v), ...g(d), Be, ...s(re), ...t(m), ...s(x), ...j([...t(x), ...t(V), ke], [...t(k), ...s(B), ...j([...t(B), ...t(re), ke], [...t(p), ...t(x), ...t(S), X, b, ...t(B), ...g(a), U, b, ...s(W), ...t(W), ...t(S), b, ...s($), ...t($), ...t(S), b, ...s(D), ...t(D), ...t(S), b, ...s(q), ...t(W), ...ee(n, 0), ...s(J), ...t(W), ...ee(n, 16), ...s(Q), ...t($), ...ee(n, 0), ...s(ae), ...t($), ...ee(n, 16), ...s(le), ...t(D), ...ee(n, 0), ...s(me), ...t(D), ...ee(n, 16), ...s(ce), ...t(q), ...ee(n, 0), ...s(_e), ...t(q), ...ee(n, 16), ...s(Se), ...t(c), ...t(x), ...t(S), X, b, ...t(o), ...g(a), U, b, ...s(G), ...t(G), ...t(S), b, ...s(K), ...t(K), ...t(S), b, ...s(H), ...t(H), ...t(S), b, ...s(L), ...t(l), ...t(o), ...t(S), X, b, ...t(B), ...g(a), U, b, ...s(C), ...t(o), ...s(P), ...j([...t(P), ...t(h), R], [...t(C), ...ee(n, 0), ...s($e), ...t(C), ...ee(n, 16), ...s(ge), ...we(G, J, Q), ...we(K, ae, le), ...we(H, me, ce), ...we(L, _e, Se), ...t(G), ...g(i), b, ...s(G), ...t(K), ...g(i), b, ...s(K), ...t(H), ...g(i), b, ...s(H), ...t(L), ...g(i), b, ...s(L), ...t(C), ...t(S), b, ...s(C), ...t(P), ...g(1), b, ...s(P)]), ...t(W), ...t(J), ...se(n, 0), ...t(W), ...t(Q), ...se(n, 16), ...t($), ...t(ae), ...se(n, 0), ...t($), ...t(le), ...se(n, 16), ...t(D), ...t(me), ...se(n, 0), ...t(D), ...t(ce), ...se(n, 16), ...t(q), ...t(_e), ...se(n, 0), ...t(q), ...t(Se), ...se(n, 16), ...t(B), ...g(d), b, ...s(B)]), 2, 64, ...t(B), ...t(v), R, 13, 0, ...t(x), ...s(M), ...t(x), ...g(4), b, ...s(A), ...j([...t(M), ...t(A), R], [...f(M, B), ...t(M), ...g(1), b, ...s(M)]), 11, ...t(x), ...g(4), b, ...s(x)]), ...j([...t(x), ...t(y), R], [...f(x, k), ...t(x), ...g(1), b, ...s(x)]), ...t(k), ...g(e), b, ...s(k)]), ...t(m), ...g(e), b, ...s(m)]), ...t(o), ...g(e), b, ...s(o)])];
-  return Fe([[25, pe], [1, r ? Ae : je], [11, dt]], _);
-}
-function Gt() {
-  const r = [...Le(3), ...De(1.75), ...fe(20), ...s(7), ...t(3), ...g(2), Be, ...s(5), ...g(0), ...s(4), ...j([...t(4), ...t(5), ke], [...t(4), ...g(3), U, ...s(6), ...t(0), ...t(6), b, ...t(1), ...t(6), b, ...ee(3, 0), ...t(7), ...t(2), ...t(6), b, ...ee(3, 0), ...Oe(!0), ...Ke(!0), ...se(3, 0), ...t(4), ...g(2), b, ...s(4)]), ...j([...t(4), ...t(3), R], [...t(4), ...g(3), U, ...s(6), ...t(0), ...t(6), b, ...t(1), ...t(6), b, ...O(!0, 0), ...De(1.75), ...t(2), ...t(6), b, ...O(!0, 0), ue(!0), de(!0), ...ne(!0, 0), ...t(4), ...g(1), b, ...s(4)])];
-  return Fe([[3, pe], [1, dt]], r);
-}
-const tt = /* @__PURE__ */ new Map();
-function Ue(r = 32) {
-  const e = Math.max(4, Math.min(512, Math.trunc(r))), a = tt.get(e);
-  if (a) return a;
-  const i = [{ name: "gemm_f64_naive_ijk", body: Je(!0) }, { name: "gemm_f64_reordered_ikj", body: Ze(!0) }, { name: "gemm_f64_tiled_b32", body: Qe(!0, e) }, { name: "gemm_f64_simd128", body: et(!0, e) }, { name: "gemm_f32_naive_ijk", body: Je(!1) }, { name: "gemm_f32_reordered_ikj", body: Ze(!1) }, { name: "gemm_f32_tiled_b32", body: Qe(!1, e) }, { name: "gemm_f32_simd128", body: et(!1, e) }, { name: "stream_triad_f64", body: Gt() }], n = Me(1, [1, 96, 4, pe, pe, pe, pe, 0]), d = Me(2, [1, ...Te("env"), ...Te("memory"), 2, 0, ...E(1)]), c = Me(3, [...E(i.length), ...i.map(() => 0)]), l = Me(7, [...E(i.length), ...i.flatMap((m, o) => [...Te(m.name), 0, ...E(o)])]), p = Me(10, [...E(i.length), ...i.flatMap((m) => m.body)]), u = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, ...n, ...d, ...c, ...l, ...p]);
-  return tt.set(e, u), u;
-}
-function Tt(r, e) {
-  return `gemm_${r}_${e}`;
-}
-function rt(r, e = 32) {
-  const a = Ue(e), i = new WebAssembly.Module(a), n = new WebAssembly.Instance(i, { env: { memory: r } });
-  return { bytes: a, exports: n.exports };
-}
-const at = `'use strict';
-let wasmMemory = null;
-let wasmExports = null;
-const wasmExportsByTile = new Map();
-
-function ensureCapacity(requiredBytes) {
-  const currentBytes = wasmMemory.buffer.byteLength;
-  if (requiredBytes <= currentBytes) return;
-  const extraPages = Math.ceil((requiredBytes - currentBytes) / 65536);
-  wasmMemory.grow(extraPages);
-}
-
-function measureStreamBandwidth() {
-  const len = 131072; // 1 MiB per array -> 3 MiB triad working set
-  const arrayBytes = len * 8;
-  ensureCapacity(arrayBytes * 3 + 64);
-  const aPtr = 0;
-  const bPtr = arrayBytes;
-  const cPtr = arrayBytes * 2;
-  const bView = new Float64Array(wasmMemory.buffer, bPtr, len);
-  const cView = new Float64Array(wasmMemory.buffer, cPtr, len);
-  bView.fill(1.25);
-  cView.fill(0.5);
-
-  wasmExports.stream_triad_f64(aPtr, bPtr, cPtr, len);
-  const samples = [];
-  for (let r = 0; r < 5; r++) {
-    const t0 = performance.now();
-    wasmExports.stream_triad_f64(aPtr, bPtr, cPtr, len);
-    samples.push(performance.now() - t0);
-  }
-  samples.sort((x, y) => x - y);
-  const medianMs = Math.max(samples[2], 0.01);
-  return (3 * arrayBytes) / (medianMs * 1e6);
-}
-
-self.onmessage = (event) => {
-  const msg = event.data;
-  if (!msg || typeof msg !== 'object') return;
-
+function We() {
   try {
-    if (msg.type === 'init') {
-      wasmMemory = new WebAssembly.Memory({ initial: 128 });
-      const mod = new WebAssembly.Module(msg.wasmBytes);
-      const inst = new WebAssembly.Instance(mod, { env: { memory: wasmMemory } });
-      wasmExports = inst.exports;
-      wasmExportsByTile.set(msg.tileSize || 32, wasmExports);
-      const calibratedBandwidthGBps = msg.calibrateBandwidth ? measureStreamBandwidth() : null;
-      self.postMessage({ type: 'ready', id: msg.id, calibratedBandwidthGBps });
-      return;
-    }
-
-    if (msg.type === 'run') {
-      const { id, exportName, precision, n, tileSize, wasmBytes, aBuffer, bBuffer, warmupRuns, timedRuns } = msg;
-      const bKey = tileSize || 32;
-      if (wasmBytes && !wasmExportsByTile.has(bKey)) {
-        const mod = new WebAssembly.Module(wasmBytes);
-        const inst = new WebAssembly.Instance(mod, { env: { memory: wasmMemory } });
-        wasmExportsByTile.set(bKey, inst.exports);
-      }
-      const activeExports = wasmExportsByTile.get(bKey) || wasmExports;
-
-      const isF64 = precision === 'f64';
-      const elemBytes = isF64 ? 8 : 4;
-      const count = n * n;
-      const alignedMatBytes = Math.ceil((count * elemBytes) / 16) * 16;
-      ensureCapacity(alignedMatBytes * 3 + 64);
-
-      const aPtr = 0;
-      const bPtr = alignedMatBytes;
-      const cPtr = alignedMatBytes * 2;
-
-      if (isF64) {
-        new Float64Array(wasmMemory.buffer, aPtr, count).set(new Float64Array(aBuffer));
-        new Float64Array(wasmMemory.buffer, bPtr, count).set(new Float64Array(bBuffer));
-      } else {
-        new Float32Array(wasmMemory.buffer, aPtr, count).set(new Float32Array(aBuffer));
-        new Float32Array(wasmMemory.buffer, bPtr, count).set(new Float32Array(bBuffer));
-      }
-
-      const fn = activeExports[exportName];
-      if (typeof fn !== 'function') {
-        throw new Error('Missing Wasm kernel export: ' + exportName);
-      }
-
-      const warmups = Math.max(1, warmupRuns | 0);
-      const runs = Math.max(5, timedRuns | 0);
-      for (let w = 0; w < warmups; w++) {
-        fn(aPtr, bPtr, cPtr, n);
-      }
-
-      const samplesMs = [];
-      for (let r = 0; r < runs; r++) {
-        const t0 = performance.now();
-        fn(aPtr, bPtr, cPtr, n);
-        samplesMs.push(performance.now() - t0);
-      }
-
-      const cOut = isF64
-        ? new Float64Array(wasmMemory.buffer, cPtr, count).slice()
-        : new Float32Array(wasmMemory.buffer, cPtr, count).slice();
-
-      self.postMessage(
-        { type: 'result', id, samplesMs, warmups, cBuffer: cOut.buffer },
-        [cOut.buffer],
-      );
-    }
-  } catch (err) {
-    self.postMessage({
-      type: 'error',
-      id: msg.id,
-      message: err instanceof Error ? err.message : String(err),
-    });
-  }
-};
-`;
-class zt {
-  options;
-  wasmBytes;
-  worker = null;
-  workerLoadedTiles = /* @__PURE__ */ new Set([32]);
-  blobUrl = null;
-  inlineMemory = null;
-  inlineExports = null;
-  inlineExportsByTile = /* @__PURE__ */ new Map();
-  initPromise = null;
-  nextRequestId = 1;
-  pending = /* @__PURE__ */ new Map();
-  calibratedBwGBps = null;
-  disposed = !1;
-  constructor(e = {}) {
-    this.options = e, this.wasmBytes = Ue();
-  }
-  get wasmByteLength() {
-    return this.wasmBytes.byteLength;
-  }
-  get calibratedBandwidthGBps() {
-    return this.calibratedBwGBps;
-  }
-  async ready() {
-    if (this.disposed) throw new Error("CpuWasmRunner has been disposed");
-    return this.initPromise || (this.initPromise = this.initialize()), this.initPromise;
-  }
-  async initialize() {
-    const e = this.options.calibrateBandwidth ?? !0, a = this.trySpawnWorker();
-    if (a) try {
-      const n = this.nextRequestId++, d = new Promise((p, u) => {
-        this.pending.set(n, { resolve: (m) => p(m), reject: u });
-      }), c = this.wasmBytes.slice();
-      a.postMessage({ type: "init", id: n, wasmBytes: c.buffer, calibrateBandwidth: e }, [c.buffer]);
-      const l = await d;
-      this.worker = a, this.calibratedBwGBps = l.calibratedBandwidthGBps;
-      return;
-    } catch {
-      a.terminate(), this.revokeBlobUrl();
-    }
-    this.inlineMemory = new WebAssembly.Memory({ initial: 128 });
-    const i = rt(this.inlineMemory, 32);
-    this.inlineExports = i.exports, this.inlineExportsByTile.set(32, i.exports), e && (this.calibratedBwGBps = this.measureInlineStreamBandwidth());
-  }
-  trySpawnWorker() {
-    if (this.options.workerFactory) {
-      const e = this.options.workerFactory(at);
-      return this.attachWorkerListeners(e), e;
-    }
-    if (typeof globalThis.Worker == "function" && typeof globalThis.Blob == "function" && typeof URL < "u" && typeof URL.createObjectURL == "function") try {
-      const e = new Blob([at], { type: "application/javascript" });
-      this.blobUrl = URL.createObjectURL(e);
-      const a = new globalThis.Worker(this.blobUrl);
-      return this.attachWorkerListeners(a), a;
-    } catch {
-      return this.revokeBlobUrl(), null;
-    }
-    return null;
-  }
-  attachWorkerListeners(e) {
-    e.onmessage = (a) => {
-      const i = a.data;
-      if (!i || typeof i.id != "number") return;
-      const n = this.pending.get(i.id);
-      n && (this.pending.delete(i.id), i.type === "error" ? n.reject(new Error(i.message)) : n.resolve(i));
-    }, e.onerror = (a) => {
-      const i = new Error(a.message ?? "Dedicated Wasm Worker error");
-      for (const [, n] of this.pending) n.reject(i);
-      this.pending.clear();
-    };
-  }
-  ensureInlineCapacity(e) {
-    const a = this.inlineMemory, i = a.buffer.byteLength;
-    return e > i && a.grow(Math.ceil((e - i) / 65536)), a;
-  }
-  measureInlineStreamBandwidth() {
-    const e = this.ensureInlineCapacity(3145792), a = this.inlineExports, i = 0, n = 1048576, d = 1048576 * 2;
-    new Float64Array(e.buffer, n, 131072).fill(1.25), new Float64Array(e.buffer, d, 131072).fill(0.5), a.stream_triad_f64(i, n, d, 131072);
-    const c = [];
-    for (let p = 0; p < 5; p++) {
-      const u = performance.now();
-      a.stream_triad_f64(i, n, d, 131072), c.push(performance.now() - u);
-    }
-    c.sort((p, u) => p - u);
-    const l = Math.max(c[2], 0.01);
-    return 3 * 1048576 / (l * 1e6);
-  }
-  async run(e) {
-    if (await this.ready(), this.disposed) throw new Error("CpuWasmRunner has been disposed");
-    const a = e.tileSize ?? 32, i = Ue(a), n = Tt(e.precision, e.kernelId), d = Math.max(1, Math.trunc(e.warmupRuns)), c = Math.max(5, Math.trunc(e.timedRuns)), l = e.precision === "f64";
-    if (this.worker) {
-      const B = this.nextRequestId++, P = l ? e.aF64.slice() : Float32Array.from(e.aF64), M = l ? e.bF64.slice() : Float32Array.from(e.bF64), A = this.workerLoadedTiles.has(a) ? null : i.slice(), N = await new Promise((S, C) => {
-        this.pending.set(B, { resolve: ($) => S($), reject: C });
-        const W = [P.buffer, M.buffer];
-        A && W.push(A.buffer), this.worker.postMessage({ type: "run", id: B, exportName: n, precision: e.precision, n: e.n, tileSize: a, wasmBytes: A ? A.buffer : void 0, aBuffer: P.buffer, bBuffer: M.buffer, warmupRuns: d, timedRuns: c }, W);
-      });
-      return this.workerLoadedTiles.add(a), { cOutput: l ? new Float64Array(N.cBuffer) : new Float32Array(N.cBuffer), samplesMs: N.samplesMs, warmupRuns: N.warmups, executionContext: "dedicated-worker", wasmByteLength: i.byteLength };
-    }
-    const p = e.n * e.n, u = Math.ceil(p * (l ? 8 : 4) / 16) * 16, m = this.ensureInlineCapacity(u * 3 + 64), o = 0, k = u, y = u * 2;
-    l ? (new Float64Array(m.buffer, o, p).set(e.aF64), new Float64Array(m.buffer, k, p).set(e.bF64)) : (new Float32Array(m.buffer, o, p).set(e.aF64), new Float32Array(m.buffer, k, p).set(e.bF64));
-    let h = this.inlineExportsByTile.get(a);
-    h || (h = rt(m, a).exports, this.inlineExportsByTile.set(a, h));
-    const v = h[n];
-    for (let B = 0; B < d; B++) v(o, k, y, e.n);
-    const x = [];
-    for (let B = 0; B < c; B++) {
-      const P = performance.now();
-      v(o, k, y, e.n), x.push(performance.now() - P);
-    }
-    return { cOutput: l ? new Float64Array(m.buffer, y, p).slice() : new Float32Array(m.buffer, y, p).slice(), samplesMs: x, warmupRuns: d, executionContext: "inline-wasm", wasmByteLength: i.byteLength };
-  }
-  revokeBlobUrl() {
-    if (this.blobUrl && typeof URL < "u" && typeof URL.revokeObjectURL == "function") try {
-      URL.revokeObjectURL(this.blobUrl);
-    } catch {
-    }
-    this.blobUrl = null;
-  }
-  dispose() {
-    if (this.disposed) return;
-    this.disposed = !0, this.worker && (this.worker.terminate(), this.worker = null), this.revokeBlobUrl();
-    const e = new Error("CpuWasmRunner disposed");
-    for (const [, a] of this.pending) a.reject(e);
-    this.pending.clear();
-  }
-}
-const pt = [8, 16, 32, 64, 128], ie = { MAP_READ: 1, COPY_SRC: 4, COPY_DST: 8, UNIFORM: 64, STORAGE: 128 }, it = 1;
-class Ie extends Error {
-  diagnostics;
-  constructor(e, a) {
-    super(e), this.name = "WgslCompilationError", this.diagnostics = a;
-  }
-}
-function Wt(r) {
-  const e = r.replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, ""), a = e.match(/@workgroup_size\(\s*(\d+)u?(?:\s*,\s*(\d+)u?(?:\s*,\s*(\d+)u?)?)?\s*\)/), i = a?.[1] ? Math.max(1, Number.parseInt(a[1], 10)) : 16, n = a?.[2] ? Math.max(1, Number.parseInt(a[2], 10)) : 16, d = a?.[3] ? Math.max(1, Number.parseInt(a[3], 10)) : 1;
-  return { entryPoint: e.match(/@compute(?:\s+@workgroup_size\([^)]*\))?\s+fn\s+([A-Za-z_]\w*)/)?.[1] ?? "main", workgroupX: i, workgroupY: n, workgroupZ: d };
-}
-function Dt(r) {
-  return r ? [r.description, r.device, r.vendor, r.architecture].filter((e) => !!(e && e.trim()))[0] ?? "WebGPU Adapter" : "WebGPU Adapter";
-}
-class Kt {
-  injectedGpu;
-  device = null;
-  status = { available: !1, adapterLabel: "Probing WebGPU…" };
-  probePromise = null;
-  disposed = !1;
-  constructor(e = {}) {
-    this.injectedGpu = e.gpu;
-  }
-  get supportStatus() {
-    return this.status;
-  }
-  async probe() {
-    return this.probePromise || (this.probePromise = this.initDevice()), this.probePromise;
-  }
-  async initDevice() {
-    const e = this.injectedGpu !== void 0 ? this.injectedGpu : globalThis.navigator?.gpu ?? null;
-    if (!e || typeof e.requestAdapter != "function") return this.status = { available: !1, adapterLabel: "WebGPU unavailable", reason: "navigator.gpu is not exposed in this browser or headless runtime (CPU Wasm SIMD128 active)." }, this.status;
-    try {
-      const a = await e.requestAdapter({ powerPreference: "high-performance" });
-      if (!a) return this.status = { available: !1, adapterLabel: "No WebGPU adapter", reason: "Browser exposes navigator.gpu, but no compatible GPU adapter was returned." }, this.status;
-      let i = a.info;
-      if (!i && typeof a.requestAdapterInfo == "function") try {
-        i = await a.requestAdapterInfo();
-      } catch {
-      }
-      return this.device = await a.requestDevice(), this.status = { available: !0, adapterLabel: Dt(i) }, this.status;
-    } catch (a) {
-      return this.status = { available: !1, adapterLabel: "WebGPU initialization failed", reason: a instanceof Error ? a.message : String(a) }, this.status;
-    }
-  }
-  async run(e) {
-    const a = await this.probe();
-    if (this.disposed) throw new Error("WebGpuRunner has been disposed");
-    if (!a.available || !this.device) throw new Error(a.reason ?? "WebGPU is not available on this device");
-    const i = this.device, n = Wt(e.wgslSource), d = performance.now();
-    i.pushErrorScope?.("validation");
-    const c = i.createShaderModule({ code: e.wgslSource }), l = [];
-    if (typeof c.getCompilationInfo == "function") {
-      const S = await c.getCompilationInfo();
-      for (const C of S.messages) l.push({ severity: C.type, line: C.lineNum, column: C.linePos, message: C.message });
-    }
-    const p = l.find((S) => S.severity === "error");
-    if (p) throw await i.popErrorScope?.(), new Ie(`WGSL compile error (line ${p.line}:${p.column}): ${p.message}`, l);
-    let u;
-    try {
-      typeof i.createComputePipelineAsync == "function" ? u = await i.createComputePipelineAsync({ layout: "auto", compute: { module: c, entryPoint: n.entryPoint } }) : u = i.createComputePipeline({ layout: "auto", compute: { module: c, entryPoint: n.entryPoint } });
-    } catch (S) {
-      await i.popErrorScope?.();
-      const C = S instanceof Error ? S.message : String(S);
-      throw new Ie(C, [...l, { severity: "error", line: 1, column: 1, message: C }]);
-    }
-    const m = await i.popErrorScope?.();
-    if (m) throw new Ie(m.message, [...l, { severity: "error", line: 1, column: 1, message: m.message }]);
-    const o = performance.now() - d, k = e.n * e.n, y = Math.max(16, k * 4), h = Float32Array.from(e.aF64), v = Float32Array.from(e.bF64), x = new Uint32Array([e.n, 0, 0, 0]), B = i.createBuffer({ size: 16, usage: ie.UNIFORM | ie.COPY_DST }), P = i.createBuffer({ size: y, usage: ie.STORAGE | ie.COPY_DST }), M = i.createBuffer({ size: y, usage: ie.STORAGE | ie.COPY_DST }), A = i.createBuffer({ size: y, usage: ie.STORAGE | ie.COPY_SRC | ie.COPY_DST }), N = i.createBuffer({ size: y, usage: ie.MAP_READ | ie.COPY_DST });
-    try {
-      i.queue.writeBuffer(B, 0, x), i.queue.writeBuffer(P, 0, h), i.queue.writeBuffer(M, 0, v);
-      const S = i.createBindGroup({ layout: u.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: B } }, { binding: 1, resource: { buffer: P } }, { binding: 2, resource: { buffer: M } }, { binding: 3, resource: { buffer: A } }] }), C = Math.ceil(e.n / n.workgroupX), W = Math.ceil(e.n / n.workgroupY), $ = Math.max(1, Math.trunc(e.warmupRuns)), D = Math.max(5, Math.trunc(e.timedRuns)), q = async () => {
-        const L = i.createCommandEncoder(), V = L.beginComputePass();
-        V.setPipeline(u), V.setBindGroup(0, S), V.dispatchWorkgroups(C, W, 1), V.end(), typeof i.queue.onSubmittedWorkDone == "function" ? (i.queue.submit([L.finish()]), await i.queue.onSubmittedWorkDone()) : (L.copyBufferToBuffer(A, 0, N, 0, 16), i.queue.submit([L.finish()]), await N.mapAsync(it), N.unmap());
-      };
-      for (let L = 0; L < $; L++) await q();
-      const G = [];
-      for (let L = 0; L < D; L++) {
-        const V = performance.now();
-        await q(), G.push(performance.now() - V);
-      }
-      const K = i.createCommandEncoder();
-      K.copyBufferToBuffer(A, 0, N, 0, k * 4), i.queue.submit([K.finish()]), await N.mapAsync(it);
-      const H = new Float32Array(N.getMappedRange(), 0, k).slice();
-      return N.unmap(), { cOutput: H, samplesMs: G, warmupRuns: $, shaderCompileMs: o, diagnostics: l };
-    } finally {
-      B.destroy(), P.destroy(), M.destroy(), A.destroy(), N.destroy();
-    }
-  }
-  dispose() {
-    this.disposed || (this.disposed = !0, this.device?.destroy?.(), this.device = null);
-  }
-}
-function Ce(r) {
-  return r === "wgsl_naive" || r === "wgsl_workgroup_tiled";
-}
-function ze(r, e = 32) {
-  return r !== void 0 && pt.includes(r) ? r : e;
-}
-function ot(r, e) {
-  return r.id === "tiled_b32" ? e === 32 ? "tiled_b32" : `tiled_b${e}` : r.id === "simd128" ? e === 32 ? "simd128" : `simd128_b${e}` : r.shortLabel;
-}
-function Ot() {
-  try {
-    const r = globalThis.localStorage;
-    if (r && typeof r.getItem == "function" && typeof r.setItem == "function") return r;
+    const a = globalThis.localStorage;
+    if (a && typeof a.getItem == "function" && typeof a.setItem == "function") return a;
   } catch {
   }
   return null;
 }
-class Ut {
-  presets = Ct;
+class Ae {
+  presets = Fe;
   mission;
   cpuRunner;
   webgpuRunner;
@@ -1647,13 +851,13 @@ class Ut {
   nextRunId = 1;
   readyPromise = null;
   constructor(e = {}) {
-    this.mission = e.mission ?? null, this.storagePrefix = e.storageKeyPrefix ?? null, this.storage = this.storagePrefix !== null ? e.storage !== void 0 ? e.storage : Ot() : null;
-    const a = this.loadPersistedKnobs(), i = e.initialKernelId ?? a?.kernelId ?? this.mission?.initialKernelId ?? "naive_ijk";
-    this.selectedKernelId = this.presets.some((l) => l.id === i) ? i : "naive_ijk";
-    const n = this.getPreset(this.selectedKernelId), d = e.initialPrecision ?? a?.precision ?? this.mission?.initialPrecision ?? "f64";
-    this.precision = n.supportedPrecisions.includes(d) ? d : n.supportedPrecisions[0];
-    const c = e.initialMatrixSize ?? a?.n ?? this.mission?.initialMatrixSize ?? 256;
-    this.n = Math.max(1, Math.min(1024, Math.trunc(c))), this.tileSize = ze(e.initialTileSize ?? a?.tileSize ?? this.mission?.initialTileSize, 32), this.warmupRuns = Math.max(1, Math.trunc(e.warmupRuns ?? 2)), this.timedRuns = Math.max(5, Math.trunc(e.timedRuns ?? 7)), this.wgslSources = { wgsl_naive: this.loadPersistedWgsl("wgsl_naive") ?? Pe.wgsl_naive, wgsl_workgroup_tiled: this.loadPersistedWgsl("wgsl_workgroup_tiled") ?? Pe.wgsl_workgroup_tiled }, this.ceilingOverrides = e.ceilingOverrides, this.cpuRunner = new zt({ workerFactory: e.workerFactory, calibrateBandwidth: e.calibrateBandwidth ?? !0 }), this.webgpuRunner = new Kt({ gpu: e.gpu });
+    this.mission = e.mission ?? null, this.storagePrefix = e.storageKeyPrefix ?? null, this.storage = this.storagePrefix !== null ? e.storage !== void 0 ? e.storage : We() : null;
+    const r = this.loadPersistedKnobs(), s = e.initialKernelId ?? r?.kernelId ?? this.mission?.initialKernelId ?? "naive_ijk";
+    this.selectedKernelId = this.presets.some((b) => b.id === s) ? s : "naive_ijk";
+    const l = this.getPreset(this.selectedKernelId), o = e.initialPrecision ?? r?.precision ?? this.mission?.initialPrecision ?? "f64";
+    this.precision = l.supportedPrecisions.includes(o) ? o : l.supportedPrecisions[0];
+    const c = e.initialMatrixSize ?? r?.n ?? this.mission?.initialMatrixSize ?? 256;
+    this.n = Math.max(1, Math.min(1024, Math.trunc(c))), this.tileSize = oe(e.initialTileSize ?? r?.tileSize ?? this.mission?.initialTileSize, 32), this.warmupRuns = Math.max(1, Math.trunc(e.warmupRuns ?? 2)), this.timedRuns = Math.max(5, Math.trunc(e.timedRuns ?? 7)), this.wgslSources = { wgsl_naive: this.loadPersistedWgsl("wgsl_naive") ?? T.wgsl_naive, wgsl_workgroup_tiled: this.loadPersistedWgsl("wgsl_workgroup_tiled") ?? T.wgsl_workgroup_tiled, wgsl_coarsened_4x4: this.loadPersistedWgsl("wgsl_coarsened_4x4") ?? T.wgsl_coarsened_4x4 }, this.ceilingOverrides = e.ceilingOverrides, this.cpuRunner = new Ie({ workerFactory: e.workerFactory, calibrateBandwidth: e.calibrateBandwidth ?? !0 }), this.webgpuRunner = new Be({ gpu: e.gpu });
   }
   get state() {
     return { selectedKernelId: this.selectedKernelId, precision: this.precision, n: this.n, tileSize: this.tileSize, warmupRuns: this.warmupRuns, timedRuns: this.timedRuns, wgslSources: { ...this.wgslSources }, running: this.running, webgpu: this.webgpuRunner.supportStatus, history: [...this.history], lastError: this.lastError, wasmByteLength: this.cpuRunner.wasmByteLength };
@@ -1664,25 +868,25 @@ class Ut {
     })), this.readyPromise;
   }
   selectKernel(e) {
-    const a = this.getPreset(e);
-    this.selectedKernelId = a.id, a.supportedPrecisions.includes(this.precision) || (this.precision = a.supportedPrecisions[0]), this.lastError = null, this.savePersistedKnobs(), this.emit();
+    const r = this.getPreset(e);
+    this.selectedKernelId = r.id, r.supportedPrecisions.includes(this.precision) || (this.precision = r.supportedPrecisions[0]), this.lastError = null, this.savePersistedKnobs(), this.emit();
   }
   setPrecision(e) {
     this.getPreset(this.selectedKernelId).supportedPrecisions.includes(e) && (this.precision = e, this.savePersistedKnobs(), this.emit());
   }
   setMatrixSize(e) {
-    const a = Math.max(1, Math.min(1024, Math.trunc(e)));
-    Number.isFinite(a) && (this.n = a, this.savePersistedKnobs(), this.emit());
+    const r = Math.max(1, Math.min(1024, Math.trunc(e)));
+    Number.isFinite(r) && (this.n = r, this.savePersistedKnobs(), this.emit());
   }
   setTileSize(e) {
-    const a = ze(e, this.tileSize);
-    this.tileSize = a, this.lastError = null, this.savePersistedKnobs(), this.emit();
+    const r = oe(e, this.tileSize);
+    this.tileSize = r, this.lastError = null, this.savePersistedKnobs(), this.emit();
   }
-  setWgslSource(e, a) {
-    this.wgslSources[e] = a, this.lastError = null, this.savePersistedWgsl(e, a), this.emit();
+  setWgslSource(e, r) {
+    this.wgslSources[e] = r, this.lastError = null, this.savePersistedWgsl(e, r), this.emit();
   }
   resetWgslSource(e) {
-    e ? (this.wgslSources[e] = Pe[e], this.removePersistedWgsl(e)) : (this.wgslSources = { ...Pe }, this.removePersistedWgsl("wgsl_naive"), this.removePersistedWgsl("wgsl_workgroup_tiled")), this.lastError = null, this.emit();
+    e ? (this.wgslSources[e] = T[e], this.removePersistedWgsl(e)) : (this.wgslSources = { ...T }, this.removePersistedWgsl("wgsl_naive"), this.removePersistedWgsl("wgsl_workgroup_tiled"), this.removePersistedWgsl("wgsl_coarsened_4x4")), this.lastError = null, this.emit();
   }
   evaluateMission() {
     return this.mission ? this.mission.evaluate(this.state) : null;
@@ -1692,40 +896,40 @@ class Ut {
   }
   async run(e = {}) {
     await this.ready();
-    const a = e.kernelId ?? this.selectedKernelId, i = this.getPreset(a), n = e.precision ?? this.precision, d = i.supportedPrecisions.includes(n) ? n : i.supportedPrecisions[0], c = Math.max(1, Math.min(1024, Math.trunc(e.n ?? this.n))), l = ze(e.tileSize, this.tileSize), p = Math.max(1, Math.trunc(e.warmupRuns ?? this.warmupRuns)), u = Math.max(5, Math.trunc(e.timedRuns ?? this.timedRuns));
-    this.selectedKernelId = a, this.precision = d, this.n = c, this.tileSize = l, this.savePersistedKnobs(), this.running = !0, this.lastError = null, this.emit();
+    const r = e.kernelId ?? this.selectedKernelId, s = this.getPreset(r), l = e.precision ?? this.precision, o = s.supportedPrecisions.includes(l) ? l : s.supportedPrecisions[0], c = Math.max(1, Math.min(1024, Math.trunc(e.n ?? this.n))), b = oe(e.tileSize, this.tileSize), x = Math.max(1, Math.trunc(e.warmupRuns ?? this.warmupRuns)), p = Math.max(5, Math.trunc(e.timedRuns ?? this.timedRuns));
+    this.selectedKernelId = r, this.precision = o, this.n = c, this.tileSize = b, this.savePersistedKnobs(), this.running = !0, this.lastError = null, this.emit();
     try {
-      const m = this.getOrComputeDataset(c), o = Ce(a) ? e.wgslSource ?? this.wgslSources[a] : void 0;
-      Ce(a) && e.wgslSource !== void 0 && (this.wgslSources[a] = e.wgslSource, this.savePersistedWgsl(a, e.wgslSource));
-      let k, y, h, v, x, B, P;
-      if (Ce(a)) {
-        const L = await this.webgpuRunner.run({ wgslSource: o, n: c, aF64: m.a, bF64: m.b, warmupRuns: p, timedRuns: u });
-        k = L.cOutput, y = L.samplesMs, h = L.warmupRuns, v = "webgpu-device", B = L.shaderCompileMs, P = L.diagnostics;
+      const m = this.getOrComputeDataset(c), i = J(r) ? e.wgslSource ?? this.wgslSources[r] : void 0;
+      J(r) && e.wgslSource !== void 0 && (this.wgslSources[r] = e.wgslSource, this.savePersistedWgsl(r, e.wgslSource));
+      let v, S, g, w, P, K, L, C;
+      if (J(r)) {
+        const y = await this.webgpuRunner.run({ wgslSource: i, n: c, aF64: m.a, bF64: m.b, warmupRuns: x, timedRuns: p });
+        v = y.cOutput, S = y.samplesMs, g = y.warmupRuns, w = "webgpu-device", P = y.timingSource, L = y.shaderCompileMs, C = y.diagnostics;
       } else {
-        const L = await this.cpuRunner.run({ kernelId: a, precision: d, n: c, tileSize: l, aF64: m.a, bF64: m.b, warmupRuns: p, timedRuns: u });
-        k = L.cOutput, y = L.samplesMs, h = L.warmupRuns, v = L.executionContext, x = L.wasmByteLength;
+        const y = await this.cpuRunner.run({ kernelId: r, precision: o, n: c, tileSize: b, aF64: m.a, bF64: m.b, warmupRuns: x, timedRuns: p });
+        v = y.cOutput, S = y.samplesMs, g = y.warmupRuns, w = y.executionContext, P = "cpu-perf-now", K = y.wasmByteLength;
       }
-      const M = xt(y, c, h), A = vt(k, m.referenceF64, d), { layout: N, effectiveBytes: S, arithmeticIntensity: C } = We(a, d, c, { tileSize: l, wgslSource: o }), W = this.nextRunId++, $ = ot(i, l), D = this.computeActiveCeilings(i.backend, d, M.gflops, C), q = Ee({ runId: W, kernelId: a, label: $, backend: i.backend, precision: d, n: c, arithmeticIntensity: C, effectiveBytes: S, flops: M.flops, gflops: M.gflops, passedAccuracy: A.passed, isLatest: !0, ceilings: D }), G = this.findBaselineGflops(i.backend, d, c, a, M.gflops), K = G > 0 ? M.gflops / G : 1, H = { runId: W, kernelId: a, label: $, backend: i.backend, precision: d, n: c, tileSize: l, timing: M, accuracy: A, rooflinePoint: q, memoryLayout: N, executionContext: v, wasmByteLength: x, shaderCompileMs: B, wgslDiagnostics: P, speedupVsBaseline: K };
-      return this.history.push(H), this.recomputeHistoryRooflineAndSpeedups(), this.history.at(-1);
+      const I = Re(S, c, g), E = Le(v, m.referenceF64, o), { layout: M, effectiveBytes: B, arithmeticIntensity: O } = ne(r, o, c, { tileSize: b, wgslSource: i }), f = this.nextRunId++, _ = ge(s, b), U = this.computeActiveCeilings(s.backend, o, I.gflops, O), W = se({ runId: f, kernelId: r, label: _, backend: s.backend, precision: o, n: c, arithmeticIntensity: O, effectiveBytes: B, flops: I.flops, gflops: I.gflops, passedAccuracy: E.passed, isLatest: !0, ceilings: U }), G = this.findBaselineGflops(s.backend, o, c, r, I.gflops), N = G > 0 ? I.gflops / G : 1, q = { runId: f, kernelId: r, label: _, backend: s.backend, precision: o, n: c, tileSize: b, timing: I, accuracy: E, rooflinePoint: W, memoryLayout: M, executionContext: w, timingSource: P, wasmByteLength: K, shaderCompileMs: L, wgslDiagnostics: C, speedupVsBaseline: N };
+      return this.history.push(q), this.recomputeHistoryRooflineAndSpeedups(), this.history.at(-1);
     } catch (m) {
-      const o = m instanceof Ie || m instanceof Error ? m.message : String(m);
-      throw this.lastError = o, m;
+      const i = m instanceof Ce || m instanceof Error ? m.message : String(m);
+      throw this.lastError = i, m;
     } finally {
       this.running = !1, this.emit();
     }
   }
   async runLadder(e) {
     await this.ready();
-    const a = (e ?? (Ce(this.selectedKernelId) ? "webgpu" : "wasm-cpu")) === "webgpu" ? ["wgsl_naive", "wgsl_workgroup_tiled"] : ["naive_ijk", "reordered_ikj", "tiled_b32", "simd128"], i = [];
-    for (const n of a) {
-      const d = await this.run({ kernelId: n });
-      i.push(d);
+    const r = (e ?? (J(this.selectedKernelId) ? "webgpu" : "wasm-cpu")) === "webgpu" ? ["wgsl_naive", "wgsl_workgroup_tiled", "wgsl_coarsened_4x4"] : ["naive_ijk", "reordered_ikj", "tiled_b32", "simd128"], s = [];
+    for (const l of r) {
+      const o = await this.run({ kernelId: l });
+      s.push(o);
     }
-    return i;
+    return s;
   }
   panels() {
-    const e = this.history.at(-1), a = this.getPreset(this.selectedKernelId), i = Ce(this.selectedKernelId) ? this.wgslSources[this.selectedKernelId] : void 0, n = We(this.selectedKernelId, this.precision, this.n, { tileSize: this.tileSize, wgslSource: i }), d = this.computeActiveCeilings(a.backend, this.precision), c = { id: "timing", kind: "table", title: "Execution Timing & Throughput", subtitle: `Warmup ${this.warmupRuns}× + ${this.timedRuns}× performance.now() runs · 2N³ = ${(2 * this.n ** 3).toLocaleString("en-US")} FLOPs`, columns: ["Kernel", "Track", "Prec", "N", "Median", "±Std", "GFLOP/s", "Speedup"], rows: [...this.history].reverse().map((h, v) => ({ cells: [h.label, h.backend === "webgpu" ? "WebGPU" : "Wasm", h.precision.toUpperCase(), String(h.n), `${h.timing.medianMs.toFixed(2)} ms`, `±${h.timing.stdDevMs.toFixed(2)}`, h.timing.gflops.toFixed(2), `${h.speedupVsBaseline.toFixed(2)}×`], tone: h.accuracy.passed ? v === 0 || h.speedupVsBaseline >= 2 ? "good" : "neutral" : "bad" })), emptyText: 'No kernel runs recorded yet. Click "Run Kernel" or "Run Optimization Ladder".', latest: e?.timing }, l = { id: "accuracy", kind: "fields", title: "Numerical Accuracy (vs FP64 Reference)", subtitle: "Frobenius relative error ||C − C_ref||_F / ||C_ref||_F", latest: e?.accuracy, fields: e ? [{ key: "Verification Verdict", value: e.accuracy.passed ? `PASS (${e.precision.toUpperCase()} < ${e.accuracy.threshold.toExponential(0)})` : `FAIL (exceeded ${e.accuracy.threshold.toExponential(0)})`, tone: e.accuracy.passed ? "good" : "bad" }, { key: "Frobenius Rel Error", value: e.accuracy.frobeniusRelError.toExponential(3), tone: e.accuracy.passed ? "good" : "bad" }, { key: "Max |C_ij − C_ref,ij|", value: e.accuracy.maxAbsError.toExponential(3) }, { key: "Reference ||C_ref||_F", value: e.accuracy.referenceFrobeniusNorm.toFixed(4), sub: `Golden FP64 ikj reference (${e.n}×${e.n})` }] : [{ key: "Verification Verdict", value: "Pending first kernel run", tone: "warn" }, { key: "Acceptance Thresholds", value: "FP64 < 1e-12 · FP32 < 1e-5" }] }, p = this.history.map((h, v) => Ee({ runId: h.runId, kernelId: h.kernelId, label: h.label, backend: h.backend, precision: h.precision, n: h.n, arithmeticIntensity: h.rooflinePoint.arithmeticIntensity, effectiveBytes: h.rooflinePoint.effectiveBytes, flops: h.timing.flops, gflops: h.timing.gflops, passedAccuracy: h.accuracy.passed, isLatest: v === this.history.length - 1, ceilings: d })), u = p.at(-1), m = { id: "roofline", kind: "roofline", title: "Roofline Model (I, GFLOP/s)", subtitle: `Peak BW ${d.peakBandwidthGBps.toFixed(1)} GB/s · Ridge I* = ${d.ridgePointFlopsPerByte.toFixed(2)} FLOP/B`, ceilings: d, points: p, fields: [{ key: "Memory Bandwidth Ceiling", value: `${d.peakBandwidthGBps.toFixed(1)} GB/s`, sub: d.calibratedFromHardware ? "STREAM triad calibrated" : "Reference profile" }, { key: "Compute Roof (Active)", value: `${d.activeComputePeakGflops.toFixed(1)} GFLOP/s` }, { key: "Ridge Point (I*)", value: `${d.ridgePointFlopsPerByte.toFixed(2)} FLOP/Byte` }, { key: "Current Regime", value: u ? `${u.regime} (I = ${u.arithmeticIntensity.toFixed(2)} FLOP/B · ${u.pctOfRoof.toFixed(0)}% of roof)` : `Projected I = ${n.arithmeticIntensity.toFixed(2)} FLOP/B`, tone: u?.regime === "compute-bound" ? "good" : "warn" }] }, o = n.layout, k = o.localityPattern === "l1-spill-to-l2", y = { id: "memory-layout", kind: "memory-layout", title: "Memory Layout & Cache Locality", subtitle: `${ot(a, this.tileSize)} · ${this.n}×${this.n} ${this.precision.toUpperCase()} (${te(o.totalFootprintBytes)} total A+B+C)`, layout: o, fields: [{ key: "Loop / Dispatch Order", value: o.loopOrder }, { key: "Inner Access (A / B)", value: `A: ${o.strideA} · B: ${o.strideB}`, tone: o.localityPattern === "strided-cache-thrash" || o.localityPattern === "global-vram-naive" || k ? "warn" : "good" }, { key: "Tile / Register Blocking", value: `${o.tileShape} (${o.vectorLanes} lane${o.vectorLanes === 1 ? "" : "s"})`, tone: k ? "warn" : "neutral" }, { key: "Active Tile Working Set", value: o.tileWorkingSetBytes > 0 ? k ? `${te(o.tileWorkingSetBytes)} (exceeds 48 KiB L1d → L2 spill!)` : `${te(o.tileWorkingSetBytes)} (vs 32–48 KiB L1d / SRAM)` : `${te(o.totalFootprintBytes)} uncached global stream`, tone: o.tileWorkingSetBytes > 0 ? o.tileWorkingSetBytes <= he ? "good" : "warn" : "neutral" }, { key: "Operational Intensity (I)", value: `${n.arithmeticIntensity.toFixed(2)} FLOP/Byte` }] };
-    return [c, l, m, y];
+    const e = this.history.at(-1), r = this.getPreset(this.selectedKernelId), s = J(this.selectedKernelId) ? this.wgslSources[this.selectedKernelId] : void 0, l = ne(this.selectedKernelId, this.precision, this.n, { tileSize: this.tileSize, wgslSource: s }), o = this.computeActiveCeilings(r.backend, this.precision), c = { id: "timing", kind: "table", title: "Execution Timing & Throughput", subtitle: `Warmup ${this.warmupRuns}× + ${this.timedRuns}× performance.now() runs · 2N³ = ${(2 * this.n ** 3).toLocaleString("en-US")} FLOPs`, columns: ["Kernel", "Track", "Prec", "N", "Median", "±Std", "GFLOP/s", "Speedup"], rows: [...this.history].reverse().map((g, w) => ({ cells: [g.label, g.backend === "webgpu" ? "WebGPU" : "Wasm", g.precision.toUpperCase(), String(g.n), `${g.timing.medianMs.toFixed(2)} ms`, `±${g.timing.stdDevMs.toFixed(2)}`, g.timing.gflops.toFixed(2), `${g.speedupVsBaseline.toFixed(2)}×`], tone: g.accuracy.passed ? w === 0 || g.speedupVsBaseline >= 2 ? "good" : "neutral" : "bad" })), emptyText: 'No kernel runs recorded yet. Click "Run Kernel" or "Run Optimization Ladder".', latest: e?.timing }, b = { id: "accuracy", kind: "fields", title: "Numerical Accuracy (vs FP64 Reference)", subtitle: "Frobenius relative error ||C − C_ref||_F / ||C_ref||_F", latest: e?.accuracy, fields: e ? [{ key: "Verification Verdict", value: e.accuracy.passed ? `PASS (${e.precision.toUpperCase()} < ${e.accuracy.threshold.toExponential(0)})` : `FAIL (exceeded ${e.accuracy.threshold.toExponential(0)})`, tone: e.accuracy.passed ? "good" : "bad" }, { key: "Frobenius Rel Error", value: e.accuracy.frobeniusRelError.toExponential(3), tone: e.accuracy.passed ? "good" : "bad" }, { key: "Max |C_ij − C_ref,ij|", value: e.accuracy.maxAbsError.toExponential(3) }, { key: "Reference ||C_ref||_F", value: e.accuracy.referenceFrobeniusNorm.toFixed(4), sub: `Golden FP64 ikj reference (${e.n}×${e.n})` }] : [{ key: "Verification Verdict", value: "Pending first kernel run", tone: "warn" }, { key: "Acceptance Thresholds", value: "FP64 < 1e-12 · FP32 < 1e-5" }] }, x = this.history.map((g, w) => se({ runId: g.runId, kernelId: g.kernelId, label: g.label, backend: g.backend, precision: g.precision, n: g.n, arithmeticIntensity: g.rooflinePoint.arithmeticIntensity, effectiveBytes: g.rooflinePoint.effectiveBytes, flops: g.timing.flops, gflops: g.timing.gflops, passedAccuracy: g.accuracy.passed, isLatest: w === this.history.length - 1, ceilings: o })), p = x.at(-1), m = { id: "roofline", kind: "roofline", title: "Roofline Model (I, GFLOP/s)", subtitle: `Peak BW ${o.peakBandwidthGBps.toFixed(1)} GB/s · Ridge I* = ${o.ridgePointFlopsPerByte.toFixed(2)} FLOP/B`, ceilings: o, points: x, fields: [{ key: "Memory Bandwidth Ceiling", value: `${o.peakBandwidthGBps.toFixed(1)} GB/s`, sub: o.calibratedFromHardware ? "STREAM triad calibrated" : "Reference profile" }, { key: "Compute Roof (Active)", value: `${o.activeComputePeakGflops.toFixed(1)} GFLOP/s` }, { key: "Ridge Point (I*)", value: `${o.ridgePointFlopsPerByte.toFixed(2)} FLOP/Byte` }, { key: "Current Regime", value: p ? `${p.regime} (I = ${p.arithmeticIntensity.toFixed(2)} FLOP/B · ${p.pctOfRoof.toFixed(0)}% of roof)` : `Projected I = ${l.arithmeticIntensity.toFixed(2)} FLOP/B`, tone: p?.regime === "compute-bound" ? "good" : "warn" }] }, i = l.layout, v = i.localityPattern === "l1-spill-to-l2", S = { id: "memory-layout", kind: "memory-layout", title: "Memory Layout & Cache Locality", subtitle: `${ge(r, this.tileSize)} · ${this.n}×${this.n} ${this.precision.toUpperCase()} (${ee(i.totalFootprintBytes)} total A+B+C)`, layout: i, fields: [{ key: "Loop / Dispatch Order", value: i.loopOrder }, { key: "Inner Access (A / B)", value: `A: ${i.strideA} · B: ${i.strideB}`, tone: i.localityPattern === "strided-cache-thrash" || i.localityPattern === "global-vram-naive" || v ? "warn" : "good" }, { key: "Tile / Register Blocking", value: `${i.tileShape} (${i.vectorLanes} lane${i.vectorLanes === 1 ? "" : "s"})`, tone: v ? "warn" : "neutral" }, { key: "Active Tile Working Set", value: i.tileWorkingSetBytes > 0 ? v ? `${ee(i.tileWorkingSetBytes)} (exceeds 48 KiB L1d → L2 spill!)` : `${ee(i.tileWorkingSetBytes)} (vs 32–48 KiB L1d / SRAM)` : `${ee(i.totalFootprintBytes)} uncached global stream`, tone: i.tileWorkingSetBytes > 0 ? i.tileWorkingSetBytes <= fe ? "good" : "warn" : "neutral" }, { key: "Operational Intensity (I)", value: `${l.arithmeticIntensity.toFixed(2)} FLOP/Byte` }] };
+    return [c, b, m, S];
   }
   subscribe(e) {
     return this.listeners.add(e), () => {
@@ -1748,8 +952,8 @@ class Ut {
     const e = this.knobsStorageKey();
     if (!this.storage || !e) return null;
     try {
-      const a = this.storage.getItem(e);
-      return a ? JSON.parse(a) : null;
+      const r = this.storage.getItem(e);
+      return r ? JSON.parse(r) : null;
     } catch {
       return null;
     }
@@ -1757,119 +961,119 @@ class Ut {
   savePersistedKnobs() {
     const e = this.knobsStorageKey();
     if (!(!this.storage || !e)) try {
-      const a = { kernelId: this.selectedKernelId, precision: this.precision, n: this.n, tileSize: this.tileSize };
-      this.storage.setItem(e, JSON.stringify(a));
+      const r = { kernelId: this.selectedKernelId, precision: this.precision, n: this.n, tileSize: this.tileSize };
+      this.storage.setItem(e, JSON.stringify(r));
     } catch {
     }
   }
   loadPersistedWgsl(e) {
-    const a = this.wgslStorageKey(e);
-    if (!this.storage || !a) return null;
+    const r = this.wgslStorageKey(e);
+    if (!this.storage || !r) return null;
     try {
-      return this.storage.getItem(a);
+      return this.storage.getItem(r);
     } catch {
       return null;
     }
   }
-  savePersistedWgsl(e, a) {
-    const i = this.wgslStorageKey(e);
-    if (!(!this.storage || !i)) try {
-      a === Pe[e] ? this.storage.removeItem(i) : this.storage.setItem(i, a);
+  savePersistedWgsl(e, r) {
+    const s = this.wgslStorageKey(e);
+    if (!(!this.storage || !s)) try {
+      r === T[e] ? this.storage.removeItem(s) : this.storage.setItem(s, r);
     } catch {
     }
   }
   removePersistedWgsl(e) {
-    const a = this.wgslStorageKey(e);
-    if (!(!this.storage || !a)) try {
-      this.storage.removeItem(a);
+    const r = this.wgslStorageKey(e);
+    if (!(!this.storage || !r)) try {
+      this.storage.removeItem(r);
     } catch {
     }
   }
   getPreset(e) {
-    const a = this.presets.find((i) => i.id === e);
-    if (!a) throw new Error(`Unknown kernel preset "${e}"`);
-    return a;
+    const r = this.presets.find((s) => s.id === e);
+    if (!r) throw new Error(`Unknown kernel preset "${e}"`);
+    return r;
   }
   getOrComputeDataset(e) {
-    const a = this.datasetCache.get(e);
-    if (a) return a;
-    const { a: i, b: n } = yt(e), d = wt(i, n, e), c = { n: e, a: i, b: n, referenceF64: d };
+    const r = this.datasetCache.get(e);
+    if (r) return r;
+    const { a: s, b: l } = Me(e), o = _e(s, l, e), c = { n: e, a: s, b: l, referenceF64: o };
     return this.datasetCache.set(e, c), c;
   }
-  findBaselineGflops(e, a, i, n, d) {
-    const c = e === "webgpu" ? "wgsl_naive" : "naive_ijk", l = this.history.find((o) => o.kernelId === c && o.precision === a && o.n === i);
-    if (l) return l.timing.gflops;
-    if (n === c && a === "f64") return d;
-    const p = this.history.find((o) => o.kernelId === c && o.n === i);
+  findBaselineGflops(e, r, s, l, o) {
+    const c = e === "webgpu" ? "wgsl_naive" : "naive_ijk", b = this.history.find((i) => i.kernelId === c && i.precision === r && i.n === s);
+    if (b) return b.timing.gflops;
+    if (l === c && r === "f64") return o;
+    const x = this.history.find((i) => i.kernelId === c && i.n === s);
+    if (x) return x.timing.gflops;
+    if (l === c) return o;
+    const p = this.history.find((i) => i.backend === e && i.precision === r && i.n === s);
     if (p) return p.timing.gflops;
-    if (n === c) return d;
-    const u = this.history.find((o) => o.backend === e && o.precision === a && o.n === i);
-    if (u) return u.timing.gflops;
-    const m = this.history.find((o) => o.backend === e && o.n === i);
-    return m ? m.timing.gflops : d;
+    const m = this.history.find((i) => i.backend === e && i.n === s);
+    return m ? m.timing.gflops : o;
   }
-  computeActiveCeilings(e, a, i, n) {
-    let d = null, c = null, l = this.cpuRunner.calibratedBandwidthGBps ?? 0;
-    for (const u of this.history) if (u.backend === "wasm-cpu" && u.precision === a && (d === null || u.timing.gflops > d) && (d = u.timing.gflops), u.backend === "webgpu" && (c === null || u.timing.gflops > c) && (c = u.timing.gflops), u.rooflinePoint.arithmeticIntensity <= 2.5) {
-      const m = u.timing.gflops / Math.max(u.rooflinePoint.arithmeticIntensity, 0.05);
-      m > l && (l = m * 1.08);
+  computeActiveCeilings(e, r, s, l) {
+    let o = null, c = null, b = this.cpuRunner.calibratedBandwidthGBps ?? 0;
+    for (const p of this.history) if (p.backend === "wasm-cpu" && p.precision === r && (o === null || p.timing.gflops > o) && (o = p.timing.gflops), p.backend === "webgpu" && (c === null || p.timing.gflops > c) && (c = p.timing.gflops), p.rooflinePoint.arithmeticIntensity <= 2.5) {
+      const m = p.timing.gflops / Math.max(p.rooflinePoint.arithmeticIntensity, 0.05);
+      m > b && (b = m * 1.08);
     }
-    i !== void 0 && (e === "webgpu" ? c = Math.max(c ?? 0, i) : d = Math.max(d ?? 0, i), n !== void 0 && n <= 2.5 && (l = Math.max(l, i / Math.max(n, 0.05) * 1.08)));
-    const p = this.cpuRunner.calibratedBandwidthGBps !== null ? Math.max(this.cpuRunner.calibratedBandwidthGBps, l) : l > 0 ? l : null;
-    return _t({ backend: e, precision: a, calibratedBandwidthGBps: p, observedSimdGflops: d, observedWebGpuGflops: c, overrides: this.ceilingOverrides });
+    s !== void 0 && (e === "webgpu" ? c = Math.max(c ?? 0, s) : o = Math.max(o ?? 0, s), l !== void 0 && l <= 2.5 && (b = Math.max(b, s / Math.max(l, 0.05) * 1.08)));
+    const x = this.cpuRunner.calibratedBandwidthGBps !== null ? Math.max(this.cpuRunner.calibratedBandwidthGBps, b) : b > 0 ? b : null;
+    return Ke({ backend: e, precision: r, calibratedBandwidthGBps: x, observedSimdGflops: o, observedWebGpuGflops: c, overrides: this.ceilingOverrides });
   }
   recomputeHistoryRooflineAndSpeedups() {
-    this.history = this.history.map((e, a) => {
-      const i = this.computeActiveCeilings(e.backend, e.precision), n = Ee({ runId: e.runId, kernelId: e.kernelId, label: e.label, backend: e.backend, precision: e.precision, n: e.n, arithmeticIntensity: e.rooflinePoint.arithmeticIntensity, effectiveBytes: e.rooflinePoint.effectiveBytes, flops: e.timing.flops, gflops: e.timing.gflops, passedAccuracy: e.accuracy.passed, isLatest: a === this.history.length - 1, ceilings: i }), d = this.findBaselineGflops(e.backend, e.precision, e.n, e.kernelId, e.timing.gflops);
-      return { ...e, rooflinePoint: n, speedupVsBaseline: d > 0 ? e.timing.gflops / d : 1 };
+    this.history = this.history.map((e, r) => {
+      const s = this.computeActiveCeilings(e.backend, e.precision), l = se({ runId: e.runId, kernelId: e.kernelId, label: e.label, backend: e.backend, precision: e.precision, n: e.n, arithmeticIntensity: e.rooflinePoint.arithmeticIntensity, effectiveBytes: e.rooflinePoint.effectiveBytes, flops: e.timing.flops, gflops: e.timing.gflops, passedAccuracy: e.accuracy.passed, isLatest: r === this.history.length - 1, ceilings: s }), o = this.findBaselineGflops(e.backend, e.precision, e.n, e.kernelId, e.timing.gflops);
+      return { ...e, rooflinePoint: l, speedupVsBaseline: o > 0 ? e.timing.gflops / o : 1 };
     });
   }
 }
-function qt(r = {}) {
-  return new Ut(r);
+function je(a = {}) {
+  return new Ae(a);
 }
-const Ht = [64, 128, 256, 384, 512], st = "sb-kernels-arena-styles";
-function z(r) {
-  return r.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const Oe = [64, 128, 256, 384, 512], he = "sb-kernels-arena-styles";
+function k(a) {
+  return a.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
-function nt(r) {
-  return z(r).replace(/`([^`]+)`/g, "<code>$1</code>");
+function me(a) {
+  return k(a).replace(/`([^`]+)`/g, "<code>$1</code>");
 }
-function Vt(r) {
-  if (r.getElementById(st)) return;
-  const e = r.createElement("style");
-  e.id = st, e.textContent = ht, r.head.appendChild(e);
+function Ne(a) {
+  if (a.getElementById(he)) return;
+  const e = a.createElement("style");
+  e.id = he, e.textContent = ze, a.head.appendChild(e);
 }
-function ve(r) {
-  return r === "wgsl_naive" || r === "wgsl_workgroup_tiled";
+function D(a) {
+  return a === "wgsl_naive" || a === "wgsl_workgroup_tiled" || a === "wgsl_coarsened_4x4";
 }
-async function Yt(r, e = {}) {
-  Vt(r.ownerDocument);
-  const a = !e.session, i = e.session ?? qt({ ...e, storageKeyPrefix: e.storageKeyPrefix === void 0 ? "hpc4-kernels" : e.storageKeyPrefix });
-  await i.ready();
-  const n = i.mission, d = e.chrome ?? "standalone", c = d === "standalone" ? "main" : "div", l = e.theme ? ` data-theme="${e.theme}"` : "", p = new AbortController(), u = { signal: p.signal }, m = (i.state.wasmByteLength / 1024).toFixed(1), o = i.presets.filter((f) => f.backend === "wasm-cpu"), k = i.presets.filter((f) => f.backend === "webgpu"), y = d === "standalone" ? `<header class="ka-topbar">
+async function De(a, e = {}) {
+  Ne(a.ownerDocument);
+  const r = !e.session, s = e.session ?? je({ ...e, storageKeyPrefix: e.storageKeyPrefix === void 0 ? "hpc4-kernels" : e.storageKeyPrefix });
+  await s.ready();
+  const l = s.mission, o = e.chrome ?? "standalone", c = o === "standalone" ? "main" : "div", b = e.theme ? ` data-theme="${e.theme}"` : "", x = new AbortController(), p = { signal: x.signal }, m = (s.state.wasmByteLength / 1024).toFixed(1), i = s.presets.filter((t) => t.backend === "wasm-cpu"), v = s.presets.filter((t) => t.backend === "webgpu"), S = o === "standalone" ? `<header class="ka-topbar">
           <div class="ka-brand">
             <span class="ka-mark" aria-hidden="true"></span>
-            <span class="ka-title">${z(e.title ?? (n ? "HPC4 Guided Kernel Lab" : "HPC4 Compute Kernel Arena"))}</span>
+            <span class="ka-title">${k(e.title ?? (l ? "HPC4 Guided Kernel Lab" : "HPC4 Compute Kernel Arena"))}</span>
             <span class="ka-badge" data-tone="good">wasm32+simd128 · ${m} KB · Worker</span>
             <span class="ka-badge" data-role="webgpu-badge">WebGPU</span>
             <span class="ka-badge" data-role="accuracy-badge">FP64 / FP32 Reference</span>
-            ${n ? `<span class="ka-badge" data-role="progress-badge" data-tone="warn">Checkpoints: 0 / ${n.checkpoints.length}</span>` : ""}
+            ${l ? `<span class="ka-badge" data-role="progress-badge" data-tone="warn">Checkpoints: 0 / ${l.checkpoints.length}</span>` : ""}
           </div>
           <div class="ka-actions">
             <button type="button" class="ka-btn ka-btn-primary" data-action="run-kernel">Run Kernel</button>
             <button type="button" class="ka-btn" data-action="run-ladder" title="Sweep all kernels on the active track and watch them climb the Roofline">Run Optimization Ladder</button>
             <button type="button" class="ka-btn" data-action="clear-history">Clear Runs</button>
           </div>
-        </header>` : "", h = n ? `<section class="ka-brief" aria-label="Kernel lab brief">
+        </header>` : "", g = l ? `<section class="ka-brief" aria-label="Kernel lab brief">
         <div>
-          <p class="ka-eyebrow">${z(n.eyebrow)}</p>
-          <h2 class="ka-brief-title">${z(n.title)}</h2>
-          <p class="ka-objective">${z(n.objective)}</p>
+          <p class="ka-eyebrow">${k(l.eyebrow)}</p>
+          <h2 class="ka-brief-title">${k(l.title)}</h2>
+          <p class="ka-objective">${k(l.objective)}</p>
           <details class="ka-hints">
-            <summary>Need a nudge? (${n.hints.length} progressive hints)</summary>
+            <summary>Need a nudge? (${l.hints.length} progressive hints)</summary>
             <ol>
-              ${n.hints.map((f) => `<li>${nt(f)}</li>`).join("")}
+              ${l.hints.map((t) => `<li>${me(t)}</li>`).join("")}
             </ol>
           </details>
         </div>
@@ -1878,29 +1082,29 @@ async function Yt(r, e = {}) {
           <div class="ka-complete-banner" data-role="complete-banner" hidden></div>
         </div>
       </section>` : "";
-  r.innerHTML = `
-    <div class="sb-root" data-chrome="${d}"${l}>
-      <${c} class="ka-shell" data-chrome="${d}">
-        ${y}
-        ${h}
+  a.innerHTML = `
+    <div class="sb-root" data-chrome="${o}"${b}>
+      <${c} class="ka-shell" data-chrome="${o}">
+        ${S}
+        ${g}
         <section class="ka-controls" aria-label="Kernel controls">
           <div class="ka-stepper">
             <span class="ka-group-label">CPU Wasm:</span>
-            ${o.map((f) => `<button type="button" class="ka-preset-btn" data-backend="wasm-cpu" data-preset="${z(f.id)}" aria-pressed="false">${z(`${f.stepNumber}. ${f.shortLabel}`)}</button>`).join("")}
+            ${i.map((t) => `<button type="button" class="ka-preset-btn" data-backend="wasm-cpu" data-preset="${k(t.id)}" aria-pressed="false">${k(`${t.stepNumber}. ${t.shortLabel}`)}</button>`).join("")}
             <span class="ka-group-label" style="margin-left:6px">WebGPU WGSL:</span>
-            ${k.map((f, _) => `<button type="button" class="ka-preset-btn" data-backend="webgpu" data-preset="${z(f.id)}" aria-pressed="false">${z(`G${_ + 1}. ${f.shortLabel}`)}</button>`).join("")}
+            ${v.map((t, d) => `<button type="button" class="ka-preset-btn" data-backend="webgpu" data-preset="${k(t.id)}" aria-pressed="false">${k(`G${d + 1}. ${t.shortLabel}`)}</button>`).join("")}
           </div>
           <div class="ka-knobs">
             <div>
               <span class="ka-group-label">N:</span>
               <div class="ka-seg" role="group" aria-label="Matrix size N">
-                ${Ht.map((f) => `<button type="button" class="ka-seg-btn" data-size="${f}" aria-pressed="false">${f}</button>`).join("")}
+                ${Oe.map((t) => `<button type="button" class="ka-seg-btn" data-size="${t}" aria-pressed="false">${t}</button>`).join("")}
               </div>
             </div>
             <div title="Cache-blocking tile dimension B for Step 3 (tiled) and Step 4 (simd128) — try B=32 (fits L1d) vs B=128 (spills L1d)">
               <span class="ka-group-label">Tile B:</span>
               <div class="ka-seg" role="group" aria-label="CPU cache block size B">
-                ${pt.map((f) => `<button type="button" class="ka-seg-btn" data-tile="${f}" aria-pressed="false">${f}</button>`).join("")}
+                ${ke.map((t) => `<button type="button" class="ka-seg-btn" data-tile="${t}" aria-pressed="false">${t}</button>`).join("")}
               </div>
             </div>
             <div>
@@ -1910,7 +1114,7 @@ async function Yt(r, e = {}) {
                 <button type="button" class="ka-seg-btn" data-precision="f32" aria-pressed="false">FP32</button>
               </div>
             </div>
-            ${d === "embedded" ? `<div class="ka-actions">
+            ${o === "embedded" ? `<div class="ka-actions">
                     <button type="button" class="ka-btn ka-btn-primary" data-action="run-kernel">Run</button>
                     <button type="button" class="ka-btn" data-action="run-ladder">Run Ladder</button>
                     <button type="button" class="ka-btn" data-action="clear-history">Clear</button>
@@ -1953,181 +1157,185 @@ async function Yt(r, e = {}) {
       </${c}>
     </div>
   `;
-  const v = r.querySelector('[data-role="webgpu-badge"]'), x = r.querySelector('[data-role="accuracy-badge"]'), B = r.querySelector('[data-role="progress-badge"]'), P = r.querySelector('[data-role="checkpoint-list"]'), M = r.querySelector('[data-role="complete-banner"]'), A = r.querySelector('[data-role="editor-title"]'), N = r.querySelector('[data-role="editor-meta"]'), S = r.querySelector('[data-action="reset-wgsl"]'), C = r.querySelector('[data-role="preset-summary"]'), W = r.querySelector('[data-role="preset-hint"]'), $ = r.querySelector('[data-role="code-editor"]'), D = r.querySelector('[data-role="error-banner"]'), q = r.querySelector('[data-role="foot-left"]'), G = r.querySelector('[data-role="roofline-title"]'), K = r.querySelector('[data-role="roofline-sub"]'), H = r.querySelector('[data-role="roofline-svg-host"]'), L = r.querySelector('[data-role="inspector-panels"]'), V = [...r.querySelectorAll('[data-action="run-kernel"]')], re = [...r.querySelectorAll('[data-action="run-ladder"]')], w = [...r.querySelectorAll('[data-action="clear-history"]')], T = [...r.querySelectorAll("[data-preset]")], J = [...r.querySelectorAll("[data-size]")], Q = [...r.querySelectorAll("[data-tile]")], ae = [...r.querySelectorAll("[data-precision]")];
-  let le = !1, me = "", ce = !1;
-  function _e(f, _, F) {
-    const Y = f.rows.length ? `<table class="ka-table">
-          <thead><tr>${f.columns.map((Z) => `<th>${z(Z)}</th>`).join("")}</tr></thead>
+  const w = a.querySelector('[data-role="webgpu-badge"]'), P = a.querySelector('[data-role="accuracy-badge"]'), K = a.querySelector('[data-role="progress-badge"]'), L = a.querySelector('[data-role="checkpoint-list"]'), C = a.querySelector('[data-role="complete-banner"]'), I = a.querySelector('[data-role="editor-title"]'), E = a.querySelector('[data-role="editor-meta"]'), M = a.querySelector('[data-action="reset-wgsl"]'), B = a.querySelector('[data-role="preset-summary"]'), O = a.querySelector('[data-role="preset-hint"]'), f = a.querySelector('[data-role="code-editor"]'), _ = a.querySelector('[data-role="error-banner"]'), U = a.querySelector('[data-role="foot-left"]'), W = a.querySelector('[data-role="roofline-title"]'), G = a.querySelector('[data-role="roofline-sub"]'), N = a.querySelector('[data-role="roofline-svg-host"]'), q = a.querySelector('[data-role="inspector-panels"]'), y = [...a.querySelectorAll('[data-action="run-kernel"]')], te = [...a.querySelectorAll('[data-action="run-ladder"]')], n = [...a.querySelectorAll('[data-action="clear-history"]')], $ = [...a.querySelectorAll("[data-preset]")], A = [...a.querySelectorAll("[data-size]")], H = [...a.querySelectorAll("[data-tile]")], re = [...a.querySelectorAll("[data-precision]")];
+  let V = !1, Q = "", Y = !1;
+  function xe(t, d, h) {
+    const R = t.rows.length ? `<table class="ka-table">
+          <thead><tr>${t.columns.map((F) => `<th>${k(F)}</th>`).join("")}</tr></thead>
           <tbody>
-            ${f.rows.map((Z) => `<tr data-tone="${Z.tone ?? "neutral"}">${Z.cells.map((be) => `<td>${z(be)}</td>`).join("")}</tr>`).join("")}
+            ${t.rows.map((F) => `<tr data-tone="${F.tone ?? "neutral"}">${F.cells.map((z) => `<td>${k(z)}</td>`).join("")}</tr>`).join("")}
           </tbody>
-        </table>` : `<p class="ka-empty">${z(f.emptyText)}</p>`, oe = (Z) => `<div class="ka-fields">
-        ${Z.map((be) => `<div>
-              <div class="ka-field-key">${z(be.key)}</div>
-              <div class="ka-field-val" data-tone="${be.tone ?? "neutral"}">${z(be.value)}</div>
+        </table>` : `<p class="ka-empty">${k(t.emptyText)}</p>`, j = (F) => `<div class="ka-fields">
+        ${F.map((z) => `<div>
+              <div class="ka-field-key">${k(z.key)}</div>
+              <div class="ka-field-val" data-tone="${z.tone ?? "neutral"}">${k(z.value)}</div>
             </div>`).join("")}
       </div>`;
     return `
       <section class="ka-panel" data-panel="accuracy">
-        <h3>${z(_.title)}</h3>
-        <p class="ka-panel-sub">${z(_.subtitle)}</p>
-        ${oe(_.fields)}
+        <h3>${k(d.title)}</h3>
+        <p class="ka-panel-sub">${k(d.subtitle)}</p>
+        ${j(d.fields)}
       </section>
       <section class="ka-panel" data-panel="memory-layout">
-        <h3>${z(F.title)}</h3>
-        <p class="ka-panel-sub">${z(F.subtitle)}</p>
-        ${oe(F.fields)}
+        <h3>${k(h.title)}</h3>
+        <p class="ka-panel-sub">${k(h.subtitle)}</p>
+        ${j(h.fields)}
         <ul class="ka-notes">
-          ${F.layout.notes.map((Z) => `<li>${z(Z)}</li>`).join("")}
+          ${h.layout.notes.map((F) => `<li>${k(F)}</li>`).join("")}
         </ul>
       </section>
       <section class="ka-panel" data-panel="timing">
-        <h3>${z(f.title)}</h3>
-        <p class="ka-panel-sub">${z(f.subtitle)}</p>
-        ${Y}
+        <h3>${k(t.title)}</h3>
+        <p class="ka-panel-sub">${k(t.subtitle)}</p>
+        ${R}
       </section>
     `;
   }
-  function Se(f) {
-    if (!f) return;
-    const _ = f.checkpoints.filter((F) => F.passed).length;
-    B && (B.textContent = `Checkpoints: ${_} / ${f.checkpoints.length}`, B.dataset.tone = f.completed ? "good" : "warn"), P && (P.innerHTML = f.checkpoints.map((F) => `<li class="ka-checkpoint" data-passed="${F.passed}">
-            <span class="ka-check-icon" aria-hidden="true">${F.passed ? "✓" : "·"}</span>
+  function ve(t) {
+    if (!t) return;
+    const d = t.checkpoints.filter((h) => h.passed).length;
+    K && (K.textContent = `Checkpoints: ${d} / ${t.checkpoints.length}`, K.dataset.tone = t.completed ? "good" : "warn"), L && (L.innerHTML = t.checkpoints.map((h) => `<li class="ka-checkpoint" data-passed="${h.passed}">
+            <span class="ka-check-icon" aria-hidden="true">${h.passed ? "✓" : "·"}</span>
             <div>
-              <strong>${z(F.label)}</strong>
-              <small>${nt(F.detail)}</small>
+              <strong>${k(h.label)}</strong>
+              <small>${me(h.detail)}</small>
             </div>
-          </li>`).join("")), M && (f.completed ? (M.hidden = !1, M.textContent = f.summary) : M.hidden = !0), f.completed && !ce ? (ce = !0, e.onComplete?.(f)) : f.completed || (ce = !1);
+          </li>`).join("")), C && (t.completed ? (C.hidden = !1, C.textContent = t.summary) : C.hidden = !0), t.completed && !Y ? (Y = !0, e.onComplete?.(t)) : t.completed || (Y = !1);
   }
-  function $e() {
-    const f = i.state, _ = i.presets.find((I) => I.id === f.selectedKernelId), F = ve(_.id), Y = _.id === "tiled_b32" || _.id === "simd128", oe = !F || f.webgpu.available;
-    v && (f.webgpu.available ? (v.textContent = `WebGPU · ${f.webgpu.adapterLabel}`, v.dataset.tone = "good") : (v.textContent = "WebGPU N/A · CPU Wasm Active", v.dataset.tone = "neutral"));
-    const Z = f.history.at(-1);
-    x && (Z ? Z.accuracy.passed ? (x.textContent = `Verified: relErr ${Z.accuracy.frobeniusRelError.toExponential(2)}`, x.dataset.tone = "good") : (x.textContent = `Accuracy FAIL: ${Z.accuracy.frobeniusRelError.toExponential(2)}`, x.dataset.tone = "bad") : (x.textContent = "Ref: FP64 < 1e-12 · FP32 < 1e-5", x.dataset.tone = "neutral")), Se(i.evaluateMission());
-    for (const I of T) I.setAttribute("aria-pressed", String(I.dataset.preset === f.selectedKernelId));
-    for (const I of J) I.setAttribute("aria-pressed", String(Number(I.dataset.size) === f.n)), I.disabled = f.running;
-    for (const I of Q) I.setAttribute("aria-pressed", String(Number(I.dataset.tile) === f.tileSize)), I.disabled = f.running || !Y;
-    for (const I of ae) {
-      const Ye = I.dataset.precision;
-      I.setAttribute("aria-pressed", String(Ye === f.precision)), I.disabled = f.running || !_.supportedPrecisions.includes(Ye);
+  function le() {
+    const t = s.state, d = s.presets.find((u) => u.id === t.selectedKernelId), h = D(d.id), R = d.id === "tiled_b32" || d.id === "simd128", j = !h || t.webgpu.available;
+    if (w) if (t.webgpu.available) {
+      const u = t.webgpu.timestampQuery ? " · hw-ns" : "";
+      w.textContent = `WebGPU · ${t.webgpu.adapterLabel}${u}`, w.dataset.tone = "good";
+    } else w.textContent = "WebGPU N/A · CPU Wasm Active", w.dataset.tone = "neutral";
+    const F = t.history.at(-1);
+    P && (F ? F.accuracy.passed ? (P.textContent = `Verified: relErr ${F.accuracy.frobeniusRelError.toExponential(2)}`, P.dataset.tone = "good") : (P.textContent = `Accuracy FAIL: ${F.accuracy.frobeniusRelError.toExponential(2)}`, P.dataset.tone = "bad") : (P.textContent = "Ref: FP64 < 1e-12 · FP32 < 1e-5", P.dataset.tone = "neutral")), ve(s.evaluateMission());
+    for (const u of $) u.setAttribute("aria-pressed", String(u.dataset.preset === t.selectedKernelId));
+    for (const u of A) u.setAttribute("aria-pressed", String(Number(u.dataset.size) === t.n)), u.disabled = t.running;
+    for (const u of H) u.setAttribute("aria-pressed", String(Number(u.dataset.tile) === t.tileSize)), u.disabled = t.running || !R;
+    for (const u of re) {
+      const ue = u.dataset.precision;
+      u.setAttribute("aria-pressed", String(ue === t.precision)), u.disabled = t.running || !d.supportedPrecisions.includes(ue);
     }
-    for (const I of V) I.disabled = f.running || !oe, I.textContent = f.running ? "Running…" : oe ? F ? "Compile & Run WGSL" : "Run Kernel" : "WebGPU Unavailable";
-    for (const I of re) I.disabled = f.running || !oe;
-    for (const I of w) I.disabled = f.running || f.history.length === 0;
-    A.textContent = F ? `Live WebGPU Compute Shader · ${_.shortLabel}.wgsl` : Y ? `Freestanding C + SIMD128 Reference · ${_.shortLabel} (B=${f.tileSize}, ${f.precision.toUpperCase()}).c` : `Freestanding C + SIMD128 Reference · ${_.shortLabel} (${f.precision.toUpperCase()}).c`, N.textContent = F ? f.webgpu.available ? "Editable WGSL · compiled natively via GPUDevice" : "Read/Edit preview · navigator.gpu unavailable here" : `Synthesized to ${m} KB freestanding wasm32`, S.hidden = !F, C.textContent = _.summary, W.textContent = `Next step → ${_.optimizationHint}`, $.readOnly = !_.editable;
-    const be = F ? _.id : `${_.id}:${f.tileSize}:${f.precision}`, He = F ? f.wgslSources[_.id] : Lt(_, f.tileSize, f.precision);
-    (!le || me !== be) && ($.value !== He && ($.value = He), me = be);
-    const Ve = f.lastError ?? (oe ? null : f.webgpu.reason ?? "WebGPU unavailable.");
-    Ve ? (D.hidden = !1, D.textContent = Ve) : (D.hidden = !0, D.textContent = ""), q.textContent = `${f.warmupRuns} warmup + ${f.timedRuns} timed runs · 2N³ = ${(2 * f.n ** 3).toLocaleString("en-US")} FLOPs`;
-    const Ne = i.panels(), mt = Ne.find((I) => I.id === "timing"), bt = Ne.find((I) => I.id === "accuracy"), Re = Ne.find((I) => I.id === "roofline"), ft = Ne.find((I) => I.id === "memory-layout"), gt = We(f.selectedKernelId, f.precision, f.n, { tileSize: f.tileSize, wgslSource: F ? f.wgslSources[_.id] : void 0 });
-    G.textContent = Re.title, K.textContent = Re.subtitle, H.innerHTML = Ft(Re, { projectedIntensity: gt.arithmeticIntensity }), L.innerHTML = _e(mt, bt, ft);
+    for (const u of y) u.disabled = t.running || !j, u.textContent = t.running ? "Running…" : j ? h ? "Compile & Run WGSL" : "Run Kernel" : "WebGPU Unavailable";
+    for (const u of te) u.disabled = t.running || !j;
+    for (const u of n) u.disabled = t.running || t.history.length === 0;
+    I.textContent = h ? `Live WebGPU Compute Shader · ${d.shortLabel}.wgsl` : R ? `Freestanding C + SIMD128 Reference · ${d.shortLabel} (B=${t.tileSize}, ${t.precision.toUpperCase()}).c` : `Freestanding C + SIMD128 Reference · ${d.shortLabel} (${t.precision.toUpperCase()}).c`, E.textContent = h ? t.webgpu.available ? "Editable WGSL · compiled natively via GPUDevice" : "Read/Edit preview · navigator.gpu unavailable here" : `Synthesized to ${m} KB freestanding wasm32`, M.hidden = !h, B.textContent = d.summary, O.textContent = `Next step → ${d.optimizationHint}`, f.readOnly = !d.editable;
+    const z = h ? d.id : `${d.id}:${t.tileSize}:${t.precision}`, ce = h ? t.wgslSources[d.id] : Ge(d, t.tileSize, t.precision);
+    (!V || Q !== z) && (f.value !== ce && (f.value = ce), Q = z);
+    const pe = t.lastError ?? (j ? null : t.webgpu.reason ?? "WebGPU unavailable.");
+    pe ? (_.hidden = !1, _.textContent = pe) : (_.hidden = !0, _.textContent = ""), U.textContent = `${t.warmupRuns} warmup + ${t.timedRuns} timed runs · 2N³ = ${(2 * t.n ** 3).toLocaleString("en-US")} FLOPs`;
+    const Z = s.panels(), we = Z.find((u) => u.id === "timing"), $e = Z.find((u) => u.id === "accuracy"), ae = Z.find((u) => u.id === "roofline"), Se = Z.find((u) => u.id === "memory-layout"), Pe = ne(t.selectedKernelId, t.precision, t.n, { tileSize: t.tileSize, wgslSource: h ? t.wgslSources[d.id] : void 0 });
+    W.textContent = ae.title, G.textContent = ae.subtitle, N.innerHTML = Ee(ae, { projectedIntensity: Pe.arithmeticIntensity }), q.innerHTML = xe(we, $e, Se);
   }
-  async function ge() {
-    const f = i.state.selectedKernelId;
-    ve(f) && i.setWgslSource(f, $.value);
-    const _ = await i.run();
-    return e.onRunComplete?.(_), _;
+  async function X() {
+    const t = s.state.selectedKernelId;
+    D(t) && s.setWgslSource(t, f.value);
+    const d = await s.run();
+    return e.onRunComplete?.(d), d;
   }
-  async function ye() {
-    const f = i.state.selectedKernelId;
-    ve(f) && i.setWgslSource(f, $.value);
-    const _ = await i.runLadder(), F = _.at(-1);
-    return F && e.onRunComplete?.(F), _;
+  async function de() {
+    const t = s.state.selectedKernelId;
+    D(t) && s.setWgslSource(t, f.value);
+    const d = await s.runLadder(), h = d.at(-1);
+    return h && e.onRunComplete?.(h), d;
   }
-  r.addEventListener("click", (f) => {
-    const _ = f.target?.closest("button");
-    if (!_) return;
-    if (_.dataset.preset) {
-      i.selectKernel(_.dataset.preset);
+  a.addEventListener("click", (t) => {
+    const d = t.target?.closest("button");
+    if (!d) return;
+    if (d.dataset.preset) {
+      s.selectKernel(d.dataset.preset);
       return;
     }
-    if (_.dataset.size) {
-      i.setMatrixSize(Number(_.dataset.size));
+    if (d.dataset.size) {
+      s.setMatrixSize(Number(d.dataset.size));
       return;
     }
-    if (_.dataset.tile) {
-      i.setTileSize(Number(_.dataset.tile));
+    if (d.dataset.tile) {
+      s.setTileSize(Number(d.dataset.tile));
       return;
     }
-    if (_.dataset.precision) {
-      i.setPrecision(_.dataset.precision);
+    if (d.dataset.precision) {
+      s.setPrecision(d.dataset.precision);
       return;
     }
-    const F = _.dataset.action;
-    if (F === "run-kernel") ge().catch(() => {
+    const h = d.dataset.action;
+    if (h === "run-kernel") X().catch(() => {
     });
-    else if (F === "run-ladder") ye().catch(() => {
+    else if (h === "run-ladder") de().catch(() => {
     });
-    else if (F === "clear-history") i.clearHistory();
-    else if (F === "reset-wgsl") {
-      const Y = i.state.selectedKernelId;
-      ve(Y) && (i.resetWgslSource(Y), $.value = i.state.wgslSources[Y]);
+    else if (h === "clear-history") s.clearHistory();
+    else if (h === "reset-wgsl") {
+      const R = s.state.selectedKernelId;
+      D(R) && (s.resetWgslSource(R), f.value = s.state.wgslSources[R]);
     }
-  }, u), $.addEventListener("focus", () => {
-    le = !0;
-  }, u), $.addEventListener("blur", () => {
-    le = !1;
-  }, u), $.addEventListener("input", () => {
-    const f = i.state.selectedKernelId;
-    ve(f) && i.setWgslSource(f, $.value);
-  }, u), $.addEventListener("keydown", (f) => {
-    if ((f.ctrlKey || f.metaKey) && f.key === "Enter") {
-      f.preventDefault(), ge().catch(() => {
+  }, p), f.addEventListener("focus", () => {
+    V = !0;
+  }, p), f.addEventListener("blur", () => {
+    V = !1;
+  }, p), f.addEventListener("input", () => {
+    const t = s.state.selectedKernelId;
+    D(t) && s.setWgslSource(t, f.value);
+  }, p), f.addEventListener("keydown", (t) => {
+    if ((t.ctrlKey || t.metaKey) && t.key === "Enter") {
+      t.preventDefault(), X().catch(() => {
       });
       return;
     }
-    if (f.key === "Tab" && !$.readOnly) {
-      f.preventDefault();
-      const _ = $.selectionStart, F = $.selectionEnd;
-      $.value = `${$.value.slice(0, _)}  ${$.value.slice(F)}`, $.selectionStart = $.selectionEnd = _ + 2;
-      const Y = i.state.selectedKernelId;
-      ve(Y) && i.setWgslSource(Y, $.value);
+    if (t.key === "Tab" && !f.readOnly) {
+      t.preventDefault();
+      const d = f.selectionStart, h = f.selectionEnd;
+      f.value = `${f.value.slice(0, d)}  ${f.value.slice(h)}`, f.selectionStart = f.selectionEnd = d + 2;
+      const R = s.state.selectedKernelId;
+      D(R) && s.setWgslSource(R, f.value);
     }
-  }, u);
-  const we = i.subscribe(() => {
-    $e();
+  }, p);
+  const ye = s.subscribe(() => {
+    le();
   });
-  return $e(), e.autoRunInitial && await ge().catch(() => {
-  }), { session: i, runSelected: ge, runLadder: ye, dispose() {
-    p.abort(), we(), a && i.dispose(), r.innerHTML = "";
+  return le(), e.autoRunInitial && await X().catch(() => {
+  }), { session: s, runSelected: X, runLadder: de, dispose() {
+    x.abort(), ye(), r && s.dispose(), a.innerHTML = "";
   } };
 }
-const Xt = { id: "climb-the-roofline", eyebrow: "Guided Kernel Lab · Cache Blocking, SIMD128 & Roofline Physics", title: "Climb the GEMM Roofline from Cache Thrash to Vector Peak", summary: "Measure stride-N L1d cache thrashing, tune cache-blocking Tile B against the 48 KiB L1d ceiling, cross Ridge Point I* with 128-bit SIMD, and double lane throughput in FP32 or WebGPU shared SRAM.", objective: "Complete all 4 Roofline milestones at N ≥ 256 while keeping Frobenius relative error within strict verification bounds (< 1e-12 for FP64, < 1e-5 for FP32).", initialKernelId: "naive_ijk", initialPrecision: "f64", initialMatrixSize: 256, initialTileSize: 32, hints: ["Start by clicking `Run Kernel` on `1. naive_ijk` (`N = 256`, `FP64`) to anchor your memory-bound baseline (`I ≈ 0.25 FLOP/B`).", "Select `3. tiled_b32` (or `4. simd128`) and compare `Tile B = 32` (`24.0 KiB`, fits inside `48 KiB` L1d) against `Tile B = 128` (`384.0 KiB`, spills L1d to L2!). Watch both the Memory Layout panel and sustained GFLOP/s.", "Run `4. simd128` with an L1d-resident tile (`B = 16` or `32`, `N ≥ 256`) so 8 × 128-bit vector accumulators push Operational Intensity `I` past Ridge Point `I*` into the green `compute-bound` zone.", "Switch `Precision` from `FP64` to `FP32` and run `4. simd128` (`f32x4` packs 4 floats per 128-bit register instead of 2 doubles) — or run `G2. wgsl_tiled` on WebGPU — verifying `frobeniusRelError < 1e-5`."], checkpoints: [{ id: "measure-baseline", label: "Measure stride-N cache-thrashing baseline", detail: "Run `1. naive_ijk` at `N ≥ 256` to record the memory-bound dot-product baseline." }, { id: "explore-tile-sizes", label: "Compare Tile B sizes & fit working set inside 48 KiB L1d", detail: "Run `3. tiled_b32` or `4. simd128` at `N ≥ 256` across at least 2 different `Tile B` sizes, including one L1d-resident tile (`≤ 48 KiB`)." }, { id: "cross-ridge-simd", label: "Cross Ridge Point I* into the compute-bound regime", detail: "Reach `compute-bound` at `N ≥ 256` using `4. simd128` (`v128` register tile) or `G2. wgsl_tiled` with verified accuracy." }, { id: "double-lanes-fp32", label: "Double SIMD lane density in FP32 (or WebGPU var<workgroup>)", detail: "Run `4. simd128` in `FP32` (`f32x4`) or `G2. wgsl_tiled` at `N ≥ 256` with Frobenius relative error `< 1e-5`." }], evaluate(r) {
-  const e = r.history.some((o) => o.kernelId === "naive_ijk" && o.n >= 256 && o.accuracy.passed), a = r.history.filter((o) => (o.kernelId === "tiled_b32" || o.kernelId === "simd128") && o.n >= 256 && o.accuracy.passed), i = new Set(a.map((o) => o.tileSize)), n = a.some((o) => o.memoryLayout.tileWorkingSetBytes > 0 && o.memoryLayout.tileWorkingSetBytes <= he), d = i.size >= 2 && n, c = r.history.some((o) => (o.kernelId === "simd128" || o.kernelId === "wgsl_workgroup_tiled") && o.n >= 256 && o.accuracy.passed && o.rooflinePoint.regime === "compute-bound"), l = r.history.some((o) => (o.kernelId === "simd128" || o.kernelId === "wgsl_workgroup_tiled") && o.precision === "f32" && o.n >= 256 && o.accuracy.passed), p = [{ ...this.checkpoints[0], passed: e }, { ...this.checkpoints[1], passed: d }, { ...this.checkpoints[2], passed: c }, { ...this.checkpoints[3], passed: l }], u = p.filter((o) => o.passed).length, m = u === p.length;
-  return { completed: m, checkpoints: p, summary: m ? "Roofline climbed! You diagnosed stride-N L1d thrashing, sized tiles for the 48 KiB L1d budget, crossed Ridge Point I* with SIMD128, and doubled lane throughput in FP32." : `${u} / ${p.length} Roofline checkpoints complete` };
+const Ue = { id: "climb-the-roofline", eyebrow: "Guided Kernel Lab · Cache Blocking, SIMD128 & Roofline Physics", title: "Climb the GEMM Roofline from Cache Thrash to Vector Peak", summary: "Measure stride-N L1d cache thrashing, tune cache-blocking Tile B against the 48 KiB L1d ceiling, cross Ridge Point I* with 128-bit SIMD, and double lane throughput in FP32 or WebGPU shared SRAM.", objective: "Complete all 4 Roofline milestones at N ≥ 256 while keeping Frobenius relative error within strict verification bounds (< 1e-12 for FP64, < 1e-5 for FP32).", initialKernelId: "naive_ijk", initialPrecision: "f64", initialMatrixSize: 256, initialTileSize: 32, hints: ["Start by clicking `Run Kernel` on `1. naive_ijk` (`N = 256`, `FP64`) to anchor your memory-bound baseline (`I ≈ 0.25 FLOP/B`).", "Select `3. tiled_b32` (or `4. simd128`) and compare `Tile B = 32` (`24.0 KiB`, fits inside `48 KiB` L1d) against `Tile B = 128` (`384.0 KiB`, spills L1d to L2!). Watch both the Memory Layout panel and sustained GFLOP/s.", "Run `4. simd128` with an L1d-resident tile (`B = 16` or `32`, `N ≥ 256`) so 8 × 128-bit vector accumulators push Operational Intensity `I` past Ridge Point `I*` into the green `compute-bound` zone.", "Switch `Precision` from `FP64` to `FP32` and run `4. simd128` (`f32x4` packs 4 floats per 128-bit register instead of 2 doubles) — or run `G2. wgsl_tiled` on WebGPU — verifying `frobeniusRelError < 1e-5`."], checkpoints: [{ id: "measure-baseline", label: "Measure stride-N cache-thrashing baseline", detail: "Run `1. naive_ijk` at `N ≥ 256` to record the memory-bound dot-product baseline." }, { id: "explore-tile-sizes", label: "Compare Tile B sizes & fit working set inside 48 KiB L1d", detail: "Run `3. tiled_b32` or `4. simd128` at `N ≥ 256` across at least 2 different `Tile B` sizes, including one L1d-resident tile (`≤ 48 KiB`)." }, { id: "cross-ridge-simd", label: "Cross Ridge Point I* into the compute-bound regime", detail: "Reach `compute-bound` at `N ≥ 256` using `4. simd128` (`v128` register tile) or `G2. wgsl_tiled` with verified accuracy." }, { id: "double-lanes-fp32", label: "Double SIMD lane density in FP32 (or WebGPU var<workgroup>)", detail: "Run `4. simd128` in `FP32` (`f32x4`) or `G2. wgsl_tiled` at `N ≥ 256` with Frobenius relative error `< 1e-5`." }], evaluate(a) {
+  const e = a.history.some((i) => i.kernelId === "naive_ijk" && i.n >= 256 && i.accuracy.passed), r = a.history.filter((i) => (i.kernelId === "tiled_b32" || i.kernelId === "simd128") && i.n >= 256 && i.accuracy.passed), s = new Set(r.map((i) => i.tileSize)), l = r.some((i) => i.memoryLayout.tileWorkingSetBytes > 0 && i.memoryLayout.tileWorkingSetBytes <= fe), o = s.size >= 2 && l, c = a.history.some((i) => (i.kernelId === "simd128" || i.kernelId === "wgsl_workgroup_tiled" || i.kernelId === "wgsl_coarsened_4x4") && i.n >= 256 && i.accuracy.passed && i.rooflinePoint.regime === "compute-bound"), b = a.history.some((i) => (i.kernelId === "simd128" || i.kernelId === "wgsl_workgroup_tiled" || i.kernelId === "wgsl_coarsened_4x4") && i.precision === "f32" && i.n >= 256 && i.accuracy.passed), x = [{ ...this.checkpoints[0], passed: e }, { ...this.checkpoints[1], passed: o }, { ...this.checkpoints[2], passed: c }, { ...this.checkpoints[3], passed: b }], p = x.filter((i) => i.passed).length, m = p === x.length;
+  return { completed: m, checkpoints: x, summary: m ? "Roofline climbed! You diagnosed stride-N L1d thrashing, sized tiles for the 48 KiB L1d budget, crossed Ridge Point I* with SIMD128, and doubled lane throughput in FP32." : `${p} / ${x.length} Roofline checkpoints complete` };
 } };
 export {
-  kt as ACCURACY_THRESHOLDS,
-  pt as CPU_TILE_SIZES,
-  at as CPU_WASM_WORKER_SOURCE,
-  zt as CpuWasmRunner,
-  Pe as DEFAULT_WGSL_SOURCES,
-  ie as GPU_BUFFER_USAGE,
-  it as GPU_MAP_MODE_READ,
-  ht as KERNEL_ARENA_CSS,
-  Ct as KERNEL_PRESETS,
-  Ut as KernelBenchmarkSession,
-  he as L1D_CACHE_CAPACITY_BYTES,
-  lt as WGSL_NAIVE_SHADER,
-  ct as WGSL_WORKGROUP_TILED_SHADER,
-  Kt as WebGpuRunner,
-  Ie as WgslCompilationError,
-  Bt as analyzeWgslSource,
-  Ue as buildFreestandingGemmWasmBinary,
-  Ee as buildRooflinePoint,
-  Xt as climbTheRooflineMission,
-  wt as computeReferenceGemmF64,
-  _t as computeRooflineCeilings,
-  xt as computeTimingStats,
-  qt as createKernelSession,
-  We as describeMemoryAndIntensity,
-  yt as fillDeterministicMatricesF64,
-  te as formatBytes,
-  Lt as formatCpuKernelSource,
-  Tt as getWasmGemmExportName,
-  rt as instantiateFreestandingGemmWasm,
-  Yt as mountKernelArena,
-  Wt as parseWgslDispatchSpec,
-  Ft as renderRooflineSvg,
-  vt as verifyFrobeniusAccuracy
+  Ve as ACCURACY_THRESHOLDS,
+  ke as CPU_TILE_SIZES,
+  Ye as CPU_WASM_WORKER_SOURCE,
+  Ie as CpuWasmRunner,
+  T as DEFAULT_WGSL_SOURCES,
+  Je as GPU_BUFFER_USAGE,
+  Qe as GPU_MAP_MODE_READ,
+  ze as KERNEL_ARENA_CSS,
+  Fe as KERNEL_PRESETS,
+  Ae as KernelBenchmarkSession,
+  fe as L1D_CACHE_CAPACITY_BYTES,
+  Xe as WGSL_COARSENED_4X4_SHADER,
+  Ze as WGSL_NAIVE_SHADER,
+  et as WGSL_WORKGROUP_TILED_SHADER,
+  Be as WebGpuRunner,
+  Ce as WgslCompilationError,
+  tt as analyzeWgslSource,
+  rt as buildFreestandingGemmWasmBinary,
+  se as buildRooflinePoint,
+  Ue as climbTheRooflineMission,
+  _e as computeReferenceGemmF64,
+  Ke as computeRooflineCeilings,
+  Re as computeTimingStats,
+  je as createKernelSession,
+  ne as describeMemoryAndIntensity,
+  Me as fillDeterministicMatricesF64,
+  ee as formatBytes,
+  Ge as formatCpuKernelSource,
+  at as getWasmGemmExportName,
+  st as instantiateFreestandingGemmWasm,
+  De as mountKernelArena,
+  it as parseWgslDispatchSpec,
+  Ee as renderRooflineSvg,
+  Le as verifyFrobeniusAccuracy
 };

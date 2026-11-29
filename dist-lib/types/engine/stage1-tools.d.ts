@@ -33,5 +33,9 @@ export interface Stage1CommandHooks {
     onHardwareInspect?: (cmd: string) => void;
     onBenchmarkRecorded?: (record: BenchmarkRunRecord) => void;
 }
-export declare function createStage1Commands(profile: ClusterProfile, hooks: Stage1CommandHooks): Command[];
+export interface Stage1CommandSuite {
+    readonly commands: Command[];
+    readonly recordBenchmarkRun: (rec: Omit<BenchmarkRunRecord, 'seq'>, env: ReadonlyMap<string, string>) => BenchmarkRunRecord;
+}
+export declare function createStage1Commands(profile: ClusterProfile, hooks: Stage1CommandHooks): Stage1CommandSuite;
 export declare function buildRooflinePanel(runs: readonly BenchmarkRunRecord[], node: NodeSpec): Panel;

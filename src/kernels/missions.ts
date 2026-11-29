@@ -65,7 +65,9 @@ export const climbTheRooflineMission: KernelMissionSpec = {
 
     const crossedRidge = state.history.some(
       r =>
-        (r.kernelId === 'simd128' || r.kernelId === 'wgsl_workgroup_tiled') &&
+        (r.kernelId === 'simd128' ||
+          r.kernelId === 'wgsl_workgroup_tiled' ||
+          r.kernelId === 'wgsl_coarsened_4x4') &&
         r.n >= 256 &&
         r.accuracy.passed &&
         r.rooflinePoint.regime === 'compute-bound',
@@ -73,7 +75,9 @@ export const climbTheRooflineMission: KernelMissionSpec = {
 
     const doubledLanesFp32 = state.history.some(
       r =>
-        (r.kernelId === 'simd128' || r.kernelId === 'wgsl_workgroup_tiled') &&
+        (r.kernelId === 'simd128' ||
+          r.kernelId === 'wgsl_workgroup_tiled' ||
+          r.kernelId === 'wgsl_coarsened_4x4') &&
         r.precision === 'f32' &&
         r.n >= 256 &&
         r.accuracy.passed,

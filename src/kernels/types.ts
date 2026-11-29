@@ -15,7 +15,7 @@ export const CPU_TILE_SIZES: readonly CpuTileSize[] = [8, 16, 32, 64, 128]
 
 export type CpuKernelId = 'naive_ijk' | 'reordered_ikj' | 'tiled_b32' | 'simd128'
 
-export type WebGpuKernelId = 'wgsl_naive' | 'wgsl_workgroup_tiled'
+export type WebGpuKernelId = 'wgsl_naive' | 'wgsl_workgroup_tiled' | 'wgsl_coarsened_4x4'
 
 export type KernelId = CpuKernelId | WebGpuKernelId
 
@@ -123,6 +123,7 @@ export type LocalityPattern =
   | 'l1-spill-to-l2'
   | 'global-vram-naive'
   | 'workgroup-shared-tile'
+  | 'workgroup-coarsened-4x4'
 
 export interface MemoryLayoutSummary {
   readonly kernelId: KernelId
@@ -163,6 +164,7 @@ export interface KernelRunResult {
   readonly rooflinePoint: RooflinePoint
   readonly memoryLayout: MemoryLayoutSummary
   readonly executionContext: 'dedicated-worker' | 'inline-wasm' | 'webgpu-device'
+  readonly timingSource?: 'cpu-perf-now' | 'gpu-timestamp-query' | 'gpu-queue-fence'
   readonly wasmByteLength?: number
   readonly shaderCompileMs?: number
   readonly wgslDiagnostics?: readonly WgslCompilationDiagnostic[]
@@ -228,6 +230,7 @@ export interface KernelRunOptions {
 export interface WebGpuSupportStatus {
   readonly available: boolean
   readonly adapterLabel: string
+  readonly timestampQuery?: boolean
   readonly reason?: string
 }
 
