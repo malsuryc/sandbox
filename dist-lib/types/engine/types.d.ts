@@ -94,8 +94,49 @@ export interface SlurmJob {
     elapsedSeconds: number;
     loadedModulesAtFinish?: readonly string[];
 }
+export type RooflineBottleneck = '1-socket DRAM' | 'remote NUMA hop' | '2-socket DRAM' | 'compute';
+export interface BenchmarkRunRecord {
+    readonly seq: number;
+    readonly kernel: 'stream' | 'stencil';
+    readonly label: string;
+    readonly host: string;
+    readonly jobId?: number;
+    readonly n: number;
+    readonly initPolicy?: 'serial' | 'parallel';
+    readonly threads: number;
+    readonly procBind: string;
+    readonly cpuBindNodes: readonly number[];
+    readonly memBindMode: 'first-touch' | 'membind' | 'interleave';
+    readonly memNodes: readonly number[];
+    readonly arithmeticIntensity: number;
+    readonly achievedBandwidthGBps: number;
+    readonly achievedGflops: number;
+    readonly ceilingBandwidthGBps: number;
+    readonly peakComputeGflops: number;
+    readonly ridgeIntensity: number;
+    readonly bottleneck: RooflineBottleneck;
+    readonly elapsedSeconds: number;
+    readonly llcLoadMisses: number;
+    readonly cacheMissRatePct: number;
+}
 /** didact-inspired structured inspector panels so any host UI can render state. */
 export type Panel = {
+    readonly kind: 'svg';
+    readonly id: string;
+    readonly title: string;
+    readonly subtitle?: string;
+    readonly svg: string;
+    readonly metrics?: readonly {
+        readonly key: string;
+        readonly value: string;
+        readonly tone?: 'neutral' | 'good' | 'warn' | 'bad';
+    }[];
+    readonly columns?: readonly string[];
+    readonly rows?: readonly {
+        readonly cells: readonly string[];
+        readonly tone?: 'neutral' | 'good' | 'warn' | 'bad';
+    }[];
+} | {
     readonly kind: 'fields';
     readonly id: string;
     readonly title: string;
@@ -197,6 +238,7 @@ export interface SandboxInspection {
     readonly commandHistory: readonly string[];
     readonly commands: readonly ExecutedCommandRecord[];
     readonly processes: readonly ProcessSpec[];
+    readonly benchmarkRuns: readonly BenchmarkRunRecord[];
     fileExists(path: string): Promise<boolean>;
     isDirectory(path: string): Promise<boolean>;
     readFile(path: string): Promise<string | null>;

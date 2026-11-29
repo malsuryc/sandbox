@@ -1,5 +1,6 @@
 import type { Command } from 'just-bash/browser'
 import { defineLocalCommand as defineCommand } from './define-cmd.ts'
+import { STAGE1_TLDR_PAGES } from './stage1-tools.ts'
 import type { ClusterProfile, NodeSpec, ProcessSpec } from './types.ts'
 
 function resolveCurrentNode(profile: ClusterProfile, hostname: string): NodeSpec {
@@ -70,6 +71,7 @@ const TLDR_PAGES: Readonly<Record<string, string>> = {
     'ssh — Connect to a node (compute nodes require an active Slurm job via pam_slurm_adopt).',
     '  ssh gpu01              Attach to gpu01 if you hold a running (R) Slurm allocation there',
   ].join('\n'),
+  ...STAGE1_TLDR_PAGES,
 }
 
 export interface SystemCommandHooks {

@@ -1,6 +1,6 @@
 {
   "name": "@malsuryc/sandbox",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "description": "Zero-backend HPC cluster sandbox (Bash + Slurm + Lmod + /scratch) for static sites",
   "repository": {

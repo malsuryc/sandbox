@@ -276,6 +276,43 @@ export async function mountSandbox(
   }
 
   async function renderPanelHtml(panel: Panel): Promise<string> {
+    if (panel.kind === 'svg') {
+      const metricsHtml = panel.metrics?.length
+        ? `<div class="sb-svg-metrics">
+            ${panel.metrics
+              .map(
+                m => `<div class="sb-svg-metric">
+                  <span class="sb-field-key">${escapeHtml(m.key)}</span>
+                  <span class="sb-field-val" data-tone="${m.tone ?? 'neutral'}">${escapeHtml(m.value)}</span>
+                </div>`,
+              )
+              .join('')}
+          </div>`
+        : ''
+      const tableHtml =
+        panel.columns?.length && panel.rows?.length
+          ? `<table class="sb-table sb-svg-table">
+              <thead><tr>${panel.columns.map(c => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>
+              <tbody>
+                ${panel.rows
+                  .map(
+                    r => `<tr data-tone="${r.tone ?? 'neutral'}">${r.cells.map(c => `<td>${escapeHtml(c)}</td>`).join('')}</tr>`,
+                  )
+                  .join('')}
+              </tbody>
+            </table>`
+          : ''
+      return `
+        <section class="sb-panel-card" data-panel="${escapeHtml(panel.id)}">
+          <h3>${escapeHtml(panel.title)}</h3>
+          ${panel.subtitle ? `<p class="sb-panel-sub">${escapeHtml(panel.subtitle)}</p>` : ''}
+          <div class="sb-roofline-svg">${panel.svg}</div>
+          ${metricsHtml}
+          ${tableHtml}
+        </section>
+      `
+    }
+
     if (panel.kind === 'table') {
       const body = panel.rows.length
         ? `<table class="sb-table">

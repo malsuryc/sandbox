@@ -3,6 +3,7 @@ export { BASE_SYSTEM_PATH, parseLoadedModules } from './engine/env-utils.ts'
 export { hpc4Profile } from './engine/hpc4-profile.ts'
 export { SandboxSession, type SandboxSessionOptions } from './engine/session.ts'
 export type {
+  BenchmarkRunRecord,
   CacheSpec,
   ClusterProfile,
   CommandResult,
@@ -19,6 +20,7 @@ export type {
   Panel,
   PartitionSpec,
   ProcessSpec,
+  RooflineBottleneck,
   SandboxCommand,
   SandboxCommandContext,
   SandboxInspection,

@@ -1,4 +1,4 @@
-import type { ClusterProfile, CommandResult, EditorSessionState, ExecutedCommandRecord, MissionEvaluation, MissionSpec, Panel, ProcessSpec, SandboxCommand, ShellFrameSummary, SlurmJob } from './types.js';
+import type { BenchmarkRunRecord, ClusterProfile, CommandResult, EditorSessionState, ExecutedCommandRecord, MissionEvaluation, MissionSpec, Panel, ProcessSpec, SandboxCommand, ShellFrameSummary, SlurmJob } from './types.js';
 export interface SandboxSessionOptions {
     readonly profile?: ClusterProfile;
     readonly mission?: MissionSpec;
@@ -33,6 +33,7 @@ export declare class SandboxSession {
     private readonly listeners;
     readonly history: string[];
     readonly commandLog: ExecutedCommandRecord[];
+    readonly benchmarkRuns: BenchmarkRunRecord[];
     processes: ProcessSpec[];
     private readyPromise;
     private markTurnStart;

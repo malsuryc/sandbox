@@ -3,8 +3,10 @@ import { defineLocalCommand } from './define-cmd.ts'
 import { hpc4Profile } from './hpc4-profile.ts'
 import { BASE_SYSTEM_PATH, createLmodCommand, parseLoadedModules, seedModuleFilesystem } from './lmod.ts'
 import { expandSlurmNodelist, SlurmScheduler } from './slurm.ts'
+import { buildRooflinePanel, createStage1Commands } from './stage1-tools.ts'
 import { createSystemCommands } from './system-commands.ts'
 import type {
+  BenchmarkRunRecord,
   ClusterProfile,
   CommandResult,
   EditorSessionState,
@@ -93,6 +95,10 @@ const COMMON_COMPLETION_COMMANDS = [
   'vim',
   'vi',
   'nvidia-smi',
+  'numactl',
+  'perf',
+  'stream',
+  'stencil',
   'lscpu',
   'free',
   'hostname',
@@ -147,6 +153,7 @@ export class SandboxSession {
   private readonly listeners = new Set<() => void>()
   readonly history: string[] = []
   readonly commandLog: ExecutedCommandRecord[] = []
+  readonly benchmarkRuns: BenchmarkRunRecord[] = []
   processes: ProcessSpec[] = []
   private readyPromise: Promise<void>
   private markTurnStart!: () => void
@@ -479,6 +486,23 @@ export class SandboxSession {
       },
     })
     const slurmCmds = this.slurm.createCommands()
+    const stage1Cmds = createStage1Commands(this.profile, {
+      fs: this.fs,
+      benchmarkRuns: this.benchmarkRuns,
+      execSubcommand: async (argv, cwd, env) => {
+        const quoted = argv.map(shellQuote).join(' ')
+        const sub = await this.bash.exec(`source /etc/profile.d/lmod.sh\n${quoted}`, {
+          cwd,
+          env,
+          replaceEnv: true,
+          rawScript: true,
+        })
+        return { stdout: sub.stdout, stderr: sub.stderr, exitCode: sub.exitCode }
+      },
+      onBenchmarkRecorded: () => {
+        this.notify()
+      },
+    })
 
     const startCwd = this.explicitInitialCwd ?? this.mission?.initialCwd ?? this.profile.homeDir
     await this.fs.mkdir(startCwd, { recursive: true })
@@ -533,7 +557,7 @@ export class SandboxSession {
       fs: this.fs,
       cwd: startCwd,
       env: baseEnv,
-      customCommands: [lmodCmd, ...sysCmds, ...slurmCmds, turnDoneCmd, ...wrappedCustom],
+      customCommands: [lmodCmd, ...sysCmds, ...slurmCmds, ...stage1Cmds, turnDoneCmd, ...wrappedCustom],
     })
   }
 
@@ -779,6 +803,7 @@ export class SandboxSession {
     const preservedScript = this.mission ? await this.readFile(this.mission.editableFile.path) : null
     this.history.length = 0
     this.commandLog.length = 0
+    this.benchmarkRuns.length = 0
     this.readyPromise = this.initialize(!this.mission)
     await this.readyPromise
     if (this.mission && preservedScript !== null) {
@@ -801,6 +826,7 @@ export class SandboxSession {
     this.clearPlaygroundStorage()
     this.history.length = 0
     this.commandLog.length = 0
+    this.benchmarkRuns.length = 0
     this.readyPromise = this.initialize(false)
     await this.readyPromise
     this.notify()
@@ -935,6 +961,20 @@ export class SandboxSession {
     if (first === 'ssh' && tokens.length === 2) {
       return this.profile.nodes.map(n => n.name).filter(n => n.startsWith(current))
     }
+    if (first === 'perf' && tokens.length === 2) {
+      return ['stat', 'list'].filter(s => s.startsWith(current))
+    }
+    if (first === 'numactl' && current.startsWith('-')) {
+      return [
+        '--hardware',
+        '--show',
+        '--cpunodebind=0',
+        '--cpunodebind=1',
+        '--membind=0',
+        '--membind=1',
+        '--interleave=all',
+      ].filter(f => f.startsWith(current))
+    }
     if (tokens.at(-2) === '-p' || tokens.at(-2) === '--partition') {
       return this.profile.partitions.map(p => p.name).filter(n => n.startsWith(current))
     }
@@ -971,6 +1011,7 @@ export class SandboxSession {
       commandHistory: [...this.history],
       commands: this.commandLog.map(c => ({ ...c })),
       processes: this.processes.map(p => ({ ...p })),
+      benchmarkRuns: this.benchmarkRuns.map(r => ({ ...r })),
       fileExists: path => this.fileExists(path),
       isDirectory: path => this.isDirectory(path),
       readFile: path => this.readFile(path),
@@ -1047,6 +1088,15 @@ export class SandboxSession {
           value: this.env.CUDA_VISIBLE_DEVICES ? this.env.CUDA_VISIBLE_DEVICES : '(none on this shell)',
           tone: this.env.CUDA_VISIBLE_DEVICES ? 'good' : 'neutral',
         },
+        ...(this.env.OMP_NUM_THREADS || this.env.OMP_PROC_BIND
+          ? [
+              {
+                key: 'OPENMP AFFINITY',
+                value: `OMP_NUM_THREADS=${this.env.OMP_NUM_THREADS ?? 'auto'} · OMP_PROC_BIND=${this.env.OMP_PROC_BIND ?? 'unset'}`,
+                tone: (this.env.OMP_PROC_BIND ? 'good' : 'warn') as 'good' | 'warn',
+              },
+            ]
+          : []),
         {
           key: 'PATH',
           value: pathDirs.join(':'),
@@ -1067,6 +1117,15 @@ export class SandboxSession {
         { path: this.profile.scratchDir, kind: 'dir' },
         ...scratchEntries,
       ],
+    }
+
+    if (this.benchmarkRuns.length > 0) {
+      const latestRun = this.benchmarkRuns.at(-1)!
+      const benchNode =
+        this.profile.nodes.find(n => n.name === latestRun.host) ??
+        this.profile.nodes.find(n => n.role === 'compute') ??
+        this.profile.nodes[0]!
+      return [buildRooflinePanel(this.benchmarkRuns, benchNode), queuePanel, envPanel, storagePanel]
     }
 
     return [queuePanel, envPanel, storagePanel]
