@@ -1,6 +1,6 @@
 {
   "name": "@malsuryc/sandbox",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "license": "MIT",
   "description": "Zero-backend HPC cluster sandbox (Bash + Slurm + Lmod + /scratch) for static sites",
   "repository": {
@@ -40,14 +40,16 @@
     "test": "node --test \"tests/*.test.ts\"",
     "check": "npm run build:lib && npm test && tsc --noEmit && vite build"
   },
-  "dependencies": {
-    "just-bash": "^3.6.1"
-  },
   "devDependencies": {
     "@fontsource/ibm-plex-mono": "^5.2.0",
     "@fontsource/ibm-plex-sans": "^5.2.0",
     "@types/node": "^24.0.0",
+    "just-bash": "^3.6.1",
     "typescript": "~5.9.3",
     "vite": "^7.0.0"
+  },
+  "overrides": {
+    "guarded-fetch": "^0.3.0",
+    "undici": "^7.30.1"
   }
 }

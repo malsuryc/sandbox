@@ -436,15 +436,15 @@ const ze = `
   resize: vertical;
   padding: 12px 14px;
   font: 12px/1.55 var(--mono);
-  background: #141920;
-  color: #e6edf3;
+  background: var(--editor-bg);
+  color: var(--editor-ink);
   outline: none;
   tab-size: 2;
 }
 
 .sb-root .ka-code-editor[readonly] {
-  background: #181e26;
-  color: #d5dee8;
+  background: var(--surface-subtle);
+  color: var(--editor-ink);
 }
 
 .sb-root .ka-error-banner {
