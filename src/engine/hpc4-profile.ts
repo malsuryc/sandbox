@@ -75,7 +75,7 @@ export const hpc4Profile: ClusterProfile = {
         l3: '60 MiB (per socket)',
       },
       gpu: { model: 'NVIDIA A30', memoryMiB: 24576, count: 4 },
-      state: 'mix',
+      state: 'idle',
     },
     {
       name: 'gpu03',

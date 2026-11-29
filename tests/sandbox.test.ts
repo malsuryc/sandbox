@@ -301,6 +301,67 @@ describe('Engine A — Interactive srun --pty, ssh pam_slurm_adopt, cache lscpu,
     assert.equal(session.host, 'login01')
     assert.equal(session.jobs[1]?.state, 'CD')
   })
+
+  it('tracks live node state (idle, mix, alloc) across sinfo, sinfo -Nl, and scontrol show node', async () => {
+    const session = new SandboxSession({ slurmDelaysMs: { pending: 0, run: 0 } })
+
+    // Fresh cluster: both gpu-a30 nodes are idle
+    const initialSinfo = await session.run('sinfo -p gpu-a30')
+    assert.equal(initialSinfo.exitCode, 0)
+    assert.match(initialSinfo.stdout, /gpu-a30\*\s+up\s+1-00:00:00\s+2\s+idle\s+gpu\[01,02\]/)
+
+    // Allocate 1/4 GPUs interactively -> gpu01 becomes mix while gpu02 stays idle
+    await session.run('srun -p gpu-a30 -G 1 --pty /bin/bash')
+    assert.equal(session.host, 'gpu01')
+
+    const partialSinfo = await session.run('sinfo -p gpu-a30')
+    assert.match(partialSinfo.stdout, /gpu-a30\*\s+up\s+1-00:00:00\s+1\s+mix\s+gpu01/)
+    assert.match(partialSinfo.stdout, /gpu-a30\*\s+up\s+1-00:00:00\s+1\s+idle\s+gpu02/)
+
+    const nodeView = await session.run('sinfo -Nl -p gpu-a30')
+    assert.match(nodeView.stdout, /gpu01\s+1\s+gpu-a30\s+mix\s+64/)
+    assert.match(nodeView.stdout, /gpu02\s+1\s+gpu-a30\s+idle\s+64/)
+
+    const scontrolMix = await session.run('scontrol show node gpu01')
+    assert.match(scontrolMix.stdout, /CPUAlloc=1 CPUTot=64.*State=MIXED/)
+    assert.match(scontrolMix.stdout, /AllocTRES=cpu=1,mem=16384M,gres\/gpu=1/)
+
+    // Second 1-GPU allocation prefers idle gpu02 -> both nodes now mix (gpu[01,02])
+    const secondAlloc = await session.run('srun -p gpu-a30 -G 1 --pty /bin/bash')
+    assert.equal(secondAlloc.exitCode, 0)
+    assert.equal(session.host, 'gpu02')
+
+    const bothMix = await session.run('sinfo -p gpu-a30')
+    assert.match(bothMix.stdout, /gpu-a30\*\s+up\s+1-00:00:00\s+2\s+mix\s+gpu\[01,02\]/)
+
+    // Exit both interactive shells -> both nodes return to idle
+    await session.run('exit')
+    await session.run('exit')
+    assert.equal(session.host, 'login01')
+
+    const backToIdle = await session.run('sinfo -p gpu-a30')
+    assert.match(backToIdle.stdout, /gpu-a30\*\s+up\s+1-00:00:00\s+2\s+idle\s+gpu\[01,02\]/)
+
+    // Full 4-GPU allocation marks gpu01 as alloc; exhausting all 8 GPUs blocks further srun
+    await session.run('srun -p gpu-a30 -G 4 --pty /bin/bash')
+    const fullOne = await session.run('sinfo -p gpu-a30')
+    assert.match(fullOne.stdout, /gpu-a30\*\s+up\s+1-00:00:00\s+1\s+alloc\s+gpu01/)
+    assert.match(fullOne.stdout, /gpu-a30\*\s+up\s+1-00:00:00\s+1\s+idle\s+gpu02/)
+
+    await session.run('srun -p gpu-a30 -G 4 --pty /bin/bash')
+    const fullBoth = await session.run('sinfo -p gpu-a30')
+    assert.match(fullBoth.stdout, /gpu-a30\*\s+up\s+1-00:00:00\s+2\s+alloc\s+gpu\[01,02\]/)
+
+    const busyFail = await session.run('srun -p gpu-a30 -G 1 hostname')
+    assert.equal(busyFail.exitCode, 1)
+    assert.match(busyFail.stderr, /currently busy/)
+
+    // scancel -u $USER releases both allocations and restores idle state
+    await session.run('scancel -u cadet')
+    assert.equal(session.host, 'login01')
+    const afterCancel = await session.run('sinfo -p gpu-a30')
+    assert.match(afterCancel.stdout, /gpu-a30\*\s+up\s+1-00:00:00\s+2\s+idle\s+gpu\[01,02\]/)
+  })
 })
 
 describe('Package dist-lib invariants', () => {

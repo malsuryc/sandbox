@@ -213,12 +213,92 @@ function dirname(path: string): string {
   return idx <= 0 ? '/' : path.slice(0, idx)
 }
 
+type NodeState = NonNullable<NodeSpec['state']>
+
+interface NodeLiveUsage {
+  readonly runningJobs: number
+  readonly cpus: number
+  readonly gpus: number
+  readonly memoryMiB: number
+}
+
+const SINFO_STATE_ORDER: readonly NodeState[] = ['down', 'alloc', 'mix', 'idle']
+
+const SCONTROL_STATE_LABEL: Readonly<Record<NodeState, string>> = {
+  idle: 'IDLE',
+  mix: 'MIXED',
+  alloc: 'ALLOCATED',
+  down: 'DOWN',
+}
+
+export function formatSlurmNodelist(names: readonly string[]): string {
+  if (names.length === 0) return ''
+  if (names.length === 1) return names[0]!
+
+  const parsed = names.map(name => /^([a-zA-Z0-9_-]*?)(\d+)$/.exec(name))
+  const firstPrefix = parsed[0]?.[1]
+  if (firstPrefix !== undefined && parsed.every(m => m && m[1] === firstPrefix)) {
+    return `${firstPrefix}[${parsed.map(m => m![2]!).join(',')}]`
+  }
+  return names.join(',')
+}
+
+export function expandSlurmNodelist(raw: string): string[] {
+  const text = raw.trim()
+  if (!text) return []
+
+  const segments: string[] = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '[') depth++
+    else if (ch === ']') depth = Math.max(0, depth - 1)
+    else if (ch === ',' && depth === 0) {
+      segments.push(text.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  segments.push(text.slice(start).trim())
+
+  const out: string[] = []
+  for (const seg of segments) {
+    if (!seg) continue
+    const bracket = /^([a-zA-Z0-9_-]*?)\[([^\]]+)\]$/.exec(seg)
+    if (!bracket) {
+      out.push(seg)
+      continue
+    }
+    const prefix = bracket[1]!
+    const body = bracket[2]!
+    for (const part of body.split(',')) {
+      const item = part.trim()
+      if (!item) continue
+      const range = /^(\d+)-(\d+)$/.exec(item)
+      if (range) {
+        const lo = Number.parseInt(range[1]!, 10)
+        const hi = Number.parseInt(range[2]!, 10)
+        const width = range[1]!.length
+        if (lo <= hi && hi - lo <= 1024) {
+          for (let n = lo; n <= hi; n++) {
+            out.push(`${prefix}${String(n).padStart(width, '0')}`)
+          }
+          continue
+        }
+      }
+      out.push(`${prefix}${item}`)
+    }
+  }
+  return out
+}
+
 export class SlurmScheduler {
   readonly jobs: SlurmJob[] = []
   private nextJobId: number
   private readonly inFlight = new Set<Promise<void>>()
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
   private readonly cancelledIds = new Set<number>()
+  private readonly jobGpuIndices = new Map<string, readonly number[]>()
   private readonly opts: SlurmSchedulerOptions
 
   constructor(opts: SlurmSchedulerOptions) {
@@ -230,13 +310,95 @@ export class SlurmScheduler {
     return this.opts.profile.partitions.find(p => p.default) ?? this.opts.profile.partitions[0]!
   }
 
+  private clearJobResources(jobId: number): void {
+    const prefix = `${jobId}:`
+    for (const key of this.jobGpuIndices.keys()) {
+      if (key.startsWith(prefix)) this.jobGpuIndices.delete(key)
+    }
+  }
+
+  private assignJobResources(jobId: number, nodes: readonly NodeSpec[], gpusPerNode: number): void {
+    this.clearJobResources(jobId)
+    if (gpusPerNode <= 0) return
+
+    for (const node of nodes) {
+      const busy = new Set<number>()
+      for (const job of this.jobs) {
+        if (job.id === jobId || job.state !== 'R') continue
+        if (!expandSlurmNodelist(job.nodelist).includes(node.name)) continue
+        const tracked = this.jobGpuIndices.get(`${job.id}:${node.name}`)
+        if (tracked) {
+          for (const idx of tracked) busy.add(idx)
+        } else {
+          for (let idx = 0; idx < job.gpusPerNode; idx++) busy.add(idx)
+        }
+      }
+
+      const totalGpus = node.gpu?.count ?? gpusPerNode
+      const chosen: number[] = []
+      for (let idx = 0; idx < totalGpus && chosen.length < gpusPerNode; idx++) {
+        if (!busy.has(idx)) chosen.push(idx)
+      }
+      for (let idx = 0; chosen.length < gpusPerNode; idx++) {
+        if (!chosen.includes(idx)) chosen.push(idx)
+      }
+      this.jobGpuIndices.set(`${jobId}:${node.name}`, chosen)
+    }
+  }
+
+  getJobVisibleGpus(jobId: number, nodeName: string): string {
+    const tracked = this.jobGpuIndices.get(`${jobId}:${nodeName}`)
+    if (tracked) return tracked.join(',')
+    const job = this.jobs.find(j => j.id === jobId)
+    if (!job || job.gpusPerNode <= 0) return ''
+    return Array.from({ length: job.gpusPerNode }, (_, idx) => String(idx)).join(',')
+  }
+
+  private getNodeUsage(nodeName: string): NodeLiveUsage {
+    let runningJobs = 0
+    let cpus = 0
+    let gpus = 0
+    let memoryMiB = 0
+    for (const job of this.jobs) {
+      if (job.state !== 'R') continue
+      if (!expandSlurmNodelist(job.nodelist).includes(nodeName)) continue
+      runningJobs += 1
+      cpus += job.cpusPerTask
+      gpus += job.gpusPerNode
+      memoryMiB += job.memoryMiB
+    }
+    return { runningJobs, cpus, gpus, memoryMiB }
+  }
+
+  effectiveNodeState(node: NodeSpec): NodeState {
+    const baseline: NodeState = node.state ?? 'idle'
+    if (baseline === 'down') return 'down'
+    if (baseline === 'alloc') return 'alloc'
+
+    const usage = this.getNodeUsage(node.name)
+    const totalCpus = node.sockets * node.coresPerSocket
+    const totalGpus = node.gpu?.count ?? 0
+    if (
+      usage.cpus >= totalCpus ||
+      (totalGpus > 0 && usage.gpus >= totalGpus) ||
+      usage.memoryMiB >= node.memoryMiB
+    ) {
+      return 'alloc'
+    }
+    if (usage.runningJobs > 0 || baseline === 'mix') {
+      return 'mix'
+    }
+    return 'idle'
+  }
+
   private resolveAllocation(
     partitionName: string,
     nodesCount: number,
     cpusPerTask: number,
     gpusPerNode: number,
     memoryMiB?: number,
-  ): { partition: PartitionSpec; node: NodeSpec; memMiB: number } | { error: string } {
+    requireImmediateCapacity = false,
+  ): { partition: PartitionSpec; nodes: NodeSpec[]; memMiB: number } | { error: string } {
     const partition = this.opts.profile.partitions.find(p => p.name === partitionName)
     if (!partition) {
       return {
@@ -250,30 +412,74 @@ export class SlurmScheduler {
     }
     const candidateNodes = partition.nodes
       .map(n => this.opts.profile.nodes.find(spec => spec.name === n))
-      .filter((n): n is NodeSpec => Boolean(n))
-    const node = candidateNodes.find(n => n.state !== 'down') ?? candidateNodes[0]
-    if (!node) {
+      .filter((n): n is NodeSpec => n !== undefined && n.state !== 'down')
+    const refNode = candidateNodes[0]
+    if (!refNode) {
       return { error: `No nodes available in partition "${partition.name}"` }
     }
-    const maxCpus = node.sockets * node.coresPerSocket
-    if (cpusPerTask > maxCpus) {
+    if (nodesCount > candidateNodes.length) {
       return {
-        error: `Requested --cpus-per-task=${cpusPerTask} exceeds ${node.name} capacity (${maxCpus} CPUs)`,
+        error: `Requested node count (${nodesCount}) exceeds available up nodes in partition "${partition.name}" (${candidateNodes.length})`,
       }
     }
-    const maxGpus = node.gpu?.count ?? 0
-    if (gpusPerNode > maxGpus) {
+
+    const cpuCapable = candidateNodes.filter(n => cpusPerTask <= n.sockets * n.coresPerSocket)
+    if (cpuCapable.length < nodesCount) {
+      const maxCpus = refNode.sockets * refNode.coresPerSocket
       return {
-        error: `Requested --gpus-per-node=${gpusPerNode} unavailable in partition "${partition.name}" (${node.name} has ${maxGpus} GPUs)`,
+        error: `Requested --cpus-per-task=${cpusPerTask} exceeds ${refNode.name} capacity (${maxCpus} CPUs)`,
       }
     }
-    const resolvedMem = memoryMiB ?? Math.min(16384, node.memoryMiB)
-    if (resolvedMem > node.memoryMiB) {
+
+    const gpuCapable = cpuCapable.filter(n => gpusPerNode <= (n.gpu?.count ?? 0))
+    if (gpuCapable.length < nodesCount) {
+      const maxGpus = refNode.gpu?.count ?? 0
       return {
-        error: `Requested --mem=${resolvedMem}M exceeds ${node.name} memory (${node.memoryMiB}M)`,
+        error: `Requested --gpus-per-node=${gpusPerNode} unavailable in partition "${partition.name}" (${refNode.name} has ${maxGpus} GPUs)`,
       }
     }
-    return { partition, node, memMiB: resolvedMem }
+
+    const hwCapable = gpuCapable.filter(n => {
+      const reqMem = memoryMiB ?? Math.min(16384, n.memoryMiB)
+      return reqMem <= n.memoryMiB
+    })
+    if (hwCapable.length < nodesCount) {
+      const badMem = memoryMiB ?? Math.min(16384, refNode.memoryMiB)
+      return {
+        error: `Requested --mem=${badMem}M exceeds ${refNode.name} memory (${refNode.memoryMiB}M)`,
+      }
+    }
+
+    const availableNow = hwCapable.filter(n => {
+      if (this.effectiveNodeState(n) === 'alloc') return false
+      const usage = this.getNodeUsage(n.name)
+      const freeCpus = n.sockets * n.coresPerSocket - usage.cpus
+      const freeGpus = (n.gpu?.count ?? 0) - usage.gpus
+      const reqMem = memoryMiB ?? Math.min(16384, n.memoryMiB)
+      const freeMem = n.memoryMiB - usage.memoryMiB
+      return freeCpus >= cpusPerTask && freeGpus >= gpusPerNode && freeMem >= reqMem
+    })
+
+    availableNow.sort((a, b) => {
+      const rankA = this.effectiveNodeState(a) === 'idle' ? 0 : 1
+      const rankB = this.effectiveNodeState(b) === 'idle' ? 0 : 1
+      return rankA - rankB
+    })
+
+    if (availableNow.length < nodesCount) {
+      if (requireImmediateCapacity) {
+        return {
+          error: `Requested resources are currently busy in partition "${partition.name}" (${availableNow.length}/${nodesCount} eligible node${nodesCount === 1 ? '' : 's'} free)`,
+        }
+      }
+      const chosen = hwCapable.slice(0, nodesCount)
+      const resolvedMem = memoryMiB ?? Math.min(16384, chosen[0]!.memoryMiB)
+      return { partition, nodes: chosen, memMiB: resolvedMem }
+    }
+
+    const chosen = availableNow.slice(0, nodesCount)
+    const resolvedMem = memoryMiB ?? Math.min(16384, chosen[0]!.memoryMiB)
+    return { partition, nodes: chosen, memMiB: resolvedMem }
   }
 
   private waitDelay(ms: number): Promise<void> {
@@ -297,12 +503,14 @@ export class SlurmScheduler {
     for (const timer of this.timers) clearTimeout(timer)
     this.timers.clear()
     this.cancelledIds.clear()
+    this.jobGpuIndices.clear()
     this.jobs.length = 0
   }
 
   finishInteractiveJob(jobId: number, exitCode = 0): void {
     const job = this.jobs.find(j => j.id === jobId)
     if (!job || (job.state !== 'R' && job.state !== 'PD')) return
+    this.clearJobResources(jobId)
     job.exitCode = exitCode
     job.elapsedSeconds = Math.max(1, Math.round((Date.now() - job.submittedAtMs) / 1000))
     job.state = exitCode === 0 ? 'CD' : 'F'
@@ -316,6 +524,8 @@ export class SlurmScheduler {
     scriptArgs: readonly string[],
     callerEnv: ReadonlyMap<string, string>,
     exportAll: boolean,
+    rawOutputPattern: string,
+    rawErrorPattern: string | undefined,
   ): void {
     const task = (async () => {
       const pendingMs = this.opts.pendingDelayMs ?? 350
@@ -324,18 +534,49 @@ export class SlurmScheduler {
       await this.waitDelay(pendingMs)
       if (this.cancelledIds.has(job.id)) return
 
+      const liveAlloc = this.resolveAllocation(
+        job.partition,
+        job.nodes,
+        job.cpusPerTask,
+        job.gpusPerNode,
+        job.memoryMiB,
+        false,
+      )
+      const allocNodes =
+        'error' in liveAlloc
+          ? expandSlurmNodelist(job.nodelist)
+              .map(name => this.opts.profile.nodes.find(n => n.name === name))
+              .filter((n): n is NodeSpec => Boolean(n))
+          : liveAlloc.nodes
+
+      const primaryNode = allocNodes[0]?.name ?? expandSlurmNodelist(job.nodelist)[0] ?? job.nodelist
+      job.nodelist = allocNodes.length ? formatSlurmNodelist(allocNodes.map(n => n.name)) : job.nodelist
+      const patternVars = {
+        jobId: job.id,
+        jobName: job.name,
+        node: primaryNode,
+        user: this.opts.profile.user,
+      }
+      const stdoutPath = expandSlurmPathPattern(rawOutputPattern, job.workDir, this.opts.fs, patternVars)
+      const stderrPath = rawErrorPattern
+        ? expandSlurmPathPattern(rawErrorPattern, job.workDir, this.opts.fs, patternVars)
+        : stdoutPath
+      ;(job as { stdoutPath: string; stderrPath: string }).stdoutPath = stdoutPath
+      ;(job as { stdoutPath: string; stderrPath: string }).stderrPath = stderrPath
+
+      this.assignJobResources(job.id, allocNodes, job.gpusPerNode)
       job.state = 'R'
       job.reason = 'None'
       this.opts.onStateChange?.()
 
-      const visibleGpus = Array.from({ length: job.gpusPerNode }, (_, idx) => String(idx)).join(',')
+      const visibleGpus = this.getJobVisibleGpus(job.id, primaryNode)
       const baseEnv: Record<string, string> = {
         HOME: this.opts.profile.homeDir,
         USER: this.opts.profile.user,
         LOGNAME: this.opts.profile.user,
         SHELL: '/bin/bash',
         PATH: BASE_SYSTEM_PATH,
-        HOSTNAME: job.nodelist,
+        HOSTNAME: primaryNode,
         PWD: job.workDir,
         SCRATCH: this.opts.profile.scratchDir,
         SLURM_CLUSTER_NAME: this.opts.profile.id,
@@ -367,6 +608,7 @@ export class SlurmScheduler {
       const errDirExists = await this.opts.fs.exists(errDir)
       if (!outDirExists || !errDirExists) {
         const missingDir = !outDirExists ? outDir : errDir
+        this.clearJobResources(job.id)
         job.state = 'F'
         job.exitCode = 1
         job.elapsedSeconds = 1
@@ -376,7 +618,10 @@ export class SlurmScheduler {
       }
 
       await this.waitDelay(runMs)
-      if (this.cancelledIds.has(job.id)) return
+      if (this.cancelledIds.has(job.id)) {
+        this.clearJobResources(job.id)
+        return
+      }
 
       const result = await this.opts.executeOnCompute({
         scriptBody: scriptContent,
@@ -385,6 +630,7 @@ export class SlurmScheduler {
         env: baseEnv,
       })
 
+      this.clearJobResources(job.id)
       if (this.cancelledIds.has(job.id)) return
 
       if (job.stdoutPath === job.stderrPath) {
@@ -411,36 +657,104 @@ export class SlurmScheduler {
   createCommands(): Command[] {
     const sinfoCmd = defineCommand('sinfo', async (args) => {
       this.opts.onCommandInspect?.('sinfo')
-      const longNode = args.includes('-N') || args.includes('-l')
+      if (args.includes('-h') || args.includes('--help')) {
+        return {
+          stdout: [
+            'Usage: sinfo [-N] [-l] [-p <partition>] [-n <nodelist>]',
+            '  -N, --Node               Node-centric format (one line per compute node)',
+            '  -l, --long               Include CPU, memory, and GPU GRES columns',
+            '  -p, --partition=<list>   Filter by partition name(s)',
+            '  -n, --nodes=<nodelist>   Filter by node name(s) or hostlist (e.g. gpu[01,02])',
+            '',
+          ].join('\n'),
+          stderr: '',
+          exitCode: 0,
+        }
+      }
+
+      let longNode = false
+      let partitionFilter: Set<string> | null = null
+      let nodeFilter: Set<string> | null = null
+
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i]!
+        if (a === '--Node' || a === '--long' || /^-[Nl]+$/.test(a)) {
+          longNode = true
+        } else if (a === '-p' || a === '--partition') {
+          const val = args[++i]
+          if (!val) {
+            return { stdout: '', stderr: `sinfo: error: ${a} requires a partition name\n`, exitCode: 1 }
+          }
+          partitionFilter = new Set(val.split(',').map(s => s.replace(/\*$/, '').trim()).filter(Boolean))
+        } else if (a.startsWith('--partition=')) {
+          const val = a.slice('--partition='.length)
+          partitionFilter = new Set(val.split(',').map(s => s.replace(/\*$/, '').trim()).filter(Boolean))
+        } else if (a === '-n' || a === '--nodes') {
+          const val = args[++i]
+          if (!val) {
+            return { stdout: '', stderr: `sinfo: error: ${a} requires a nodelist\n`, exitCode: 1 }
+          }
+          nodeFilter = new Set(expandSlurmNodelist(val))
+        } else if (a.startsWith('--nodes=')) {
+          nodeFilter = new Set(expandSlurmNodelist(a.slice('--nodes='.length)))
+        }
+      }
+
       if (longNode) {
+        const computeNodes = this.opts.profile.nodes.filter(n => {
+          if (n.role !== 'compute') return false
+          if (partitionFilter && (!n.partition || !partitionFilter.has(n.partition))) return false
+          if (nodeFilter && !nodeFilter.has(n.name)) return false
+          return true
+        })
         const lines = [
           'NODELIST   NODES PARTITION       STATE CPUS    MEMORY GRES',
-          ...this.opts.profile.nodes
-            .filter(n => n.role === 'compute')
-            .map(n => {
-              const cpus = n.sockets * n.coresPerSocket
-              const gres = n.gpu ? `gpu:${n.gpu.model.includes('4090') ? '4090d' : 'a30'}:${n.gpu.count}` : '(null)'
-              return `${n.name.padEnd(10)} ${'1'.padStart(5)} ${(n.partition ?? '-').padEnd(15)} ${(n.state ?? 'idle').padEnd(5)} ${String(cpus).padStart(4)} ${String(n.memoryMiB).padStart(9)} ${gres}`
-            }),
+          ...computeNodes.map(n => {
+            const cpus = n.sockets * n.coresPerSocket
+            const state = this.effectiveNodeState(n)
+            const gres = n.gpu ? `gpu:${n.gpu.model.includes('4090') ? '4090d' : 'a30'}:${n.gpu.count}` : '(null)'
+            return `${n.name.padEnd(10)} ${'1'.padStart(5)} ${(n.partition ?? '-').padEnd(15)} ${state.padEnd(5)} ${String(cpus).padStart(4)} ${String(n.memoryMiB).padStart(9)} ${gres}`
+          }),
           '',
         ]
         return { stdout: lines.join('\n'), stderr: '', exitCode: 0 }
       }
 
-      const lines = [
-        'PARTITION  AVAIL  TIMELIMIT  NODES  STATE NODELIST',
-        ...this.opts.profile.partitions.map(p => {
-          const mark = p.default ? `${p.name}*` : p.name
-          const hrs = Math.floor(p.maxTimeMinutes / 60)
-          const limit = hrs >= 24 ? `${Math.floor(hrs / 24)}-${String(hrs % 24).padStart(2, '0')}:00:00` : `${String(hrs).padStart(2, '0')}:00:00`
-          const nodelist = p.nodes.length > 1
-            ? `${p.nodes[0]!.replace(/\d+$/, '')}[${p.nodes.map(n => /\d+$/.exec(n)?.[0] ?? n).join(',')}]`
-            : p.nodes[0]!
-          return `${mark.padEnd(10)} ${'up'.padEnd(6)} ${limit.padStart(9)}  ${String(p.nodes.length).padStart(5)}   idle ${nodelist}`
-        }),
-        '',
-      ]
-      return { stdout: lines.join('\n'), stderr: '', exitCode: 0 }
+      const rows: string[] = ['PARTITION  AVAIL   TIMELIMIT  NODES  STATE NODELIST']
+      for (const p of this.opts.profile.partitions) {
+        if (partitionFilter && !partitionFilter.has(p.name)) continue
+        const partNodes = p.nodes
+          .filter(name => !nodeFilter || nodeFilter.has(name))
+          .map(name => this.opts.profile.nodes.find(spec => spec.name === name))
+          .filter((n): n is NodeSpec => Boolean(n))
+        if (!partNodes.length) continue
+
+        const mark = p.default ? `${p.name}*` : p.name
+        const hrs = Math.floor(p.maxTimeMinutes / 60)
+        const limit =
+          hrs >= 24
+            ? `${Math.floor(hrs / 24)}-${String(hrs % 24).padStart(2, '0')}:00:00`
+            : `${String(hrs).padStart(2, '0')}:00:00`
+
+        const byState = new Map<NodeState, string[]>()
+        for (const node of partNodes) {
+          const st = this.effectiveNodeState(node)
+          const bucket = byState.get(st) ?? []
+          bucket.push(node.name)
+          byState.set(st, bucket)
+        }
+
+        for (const st of SINFO_STATE_ORDER) {
+          const groupNames = byState.get(st)
+          if (!groupNames?.length) continue
+          const nodelist = formatSlurmNodelist(groupNames)
+          rows.push(
+            `${mark.padEnd(10)} ${'up'.padEnd(6)} ${limit.padStart(10)}  ${String(groupNames.length).padStart(5)}  ${st.padStart(5)} ${nodelist}`,
+          )
+        }
+      }
+      rows.push('')
+      return { stdout: rows.join('\n'), stderr: '', exitCode: 0 }
     })
 
     const squeueCmd = defineCommand('squeue', async (args) => {
@@ -493,6 +807,7 @@ export class SlurmScheduler {
         for (const job of this.jobs) {
           if (job.state === 'PD' || job.state === 'R') {
             this.cancelledIds.add(job.id)
+            this.clearJobResources(job.id)
             job.state = 'CA'
             job.reason = 'CancelledByUser'
             this.opts.onCancelInteractiveJob?.(job.id)
@@ -509,6 +824,7 @@ export class SlurmScheduler {
         }
         if (job.state === 'PD' || job.state === 'R') {
           this.cancelledIds.add(job.id)
+          this.clearJobResources(job.id)
           job.state = 'CA'
           job.reason = 'CancelledByUser'
           this.opts.onCancelInteractiveJob?.(job.id)
@@ -546,11 +862,20 @@ export class SlurmScheduler {
         if (!nodes.length) {
           return { stdout: '', stderr: `Node ${target} not found\n`, exitCode: 1 }
         }
-        const blocks = nodes.map(n => [
-          `NodeName=${n.name} Arch=x86_64 CoresPerSocket=${n.coresPerSocket} Sockets=${n.sockets}`,
-          `   RealMemory=${n.memoryMiB} State=${(n.state ?? 'idle').toUpperCase()}`,
-          `   Partitions=${n.partition ?? '(login-only)'} Gres=${n.gpu ? `gpu:${n.gpu.count}(${n.gpu.model})` : '(null)'}`,
-        ].join('\n'))
+        const blocks = nodes.map(n => {
+          const totalCpus = n.sockets * n.coresPerSocket
+          const usage = this.getNodeUsage(n.name)
+          const stateLabel = SCONTROL_STATE_LABEL[this.effectiveNodeState(n)]
+          const allocTresParts: string[] = []
+          if (usage.cpus > 0) allocTresParts.push(`cpu=${usage.cpus}`)
+          if (usage.memoryMiB > 0) allocTresParts.push(`mem=${usage.memoryMiB}M`)
+          if (usage.gpus > 0) allocTresParts.push(`gres/gpu=${usage.gpus}`)
+          return [
+            `NodeName=${n.name} Arch=x86_64 CoresPerSocket=${n.coresPerSocket} Sockets=${n.sockets}`,
+            `   CPUAlloc=${usage.cpus} CPUTot=${totalCpus} RealMemory=${n.memoryMiB} AllocMem=${usage.memoryMiB} State=${stateLabel}`,
+            `   Partitions=${n.partition ?? '(login-only)'} Gres=${n.gpu ? `gpu:${n.gpu.count}(${n.gpu.model})` : '(null)'}${allocTresParts.length ? ` AllocTRES=${allocTresParts.join(',')}` : ''}`,
+          ].join('\n')
+        })
         return { stdout: `${blocks.join('\n\n')}\n`, stderr: '', exitCode: 0 }
       }
 
@@ -653,11 +978,14 @@ export class SlurmScheduler {
         }
       }
 
+      const primaryNode = alloc.nodes[0]!.name
+      const nodelist = formatSlurmNodelist(alloc.nodes.map(n => n.name))
+      const rawOutputPattern = merged.outputPattern ?? 'slurm-%j.out'
       const workDir = merged.chdir ? this.opts.fs.resolvePath(ctx.cwd, merged.chdir) : ctx.cwd
       const outDirHint = merged.outputPattern ? dirname(expandSlurmPathPattern(merged.outputPattern, workDir, this.opts.fs, {
         jobId: this.nextJobId,
         jobName: merged.jobName ?? basename(scriptPath),
-        node: alloc.node.name,
+        node: primaryNode,
         user: this.opts.profile.user,
       })) : workDir
 
@@ -666,10 +994,10 @@ export class SlurmScheduler {
       const patternVars = {
         jobId,
         jobName,
-        node: alloc.node.name,
+        node: primaryNode,
         user: this.opts.profile.user,
       }
-      const stdoutPath = expandSlurmPathPattern(merged.outputPattern ?? 'slurm-%j.out', workDir, this.opts.fs, patternVars)
+      const stdoutPath = expandSlurmPathPattern(rawOutputPattern, workDir, this.opts.fs, patternVars)
       const stderrPath = merged.errorPattern
         ? expandSlurmPathPattern(merged.errorPattern, workDir, this.opts.fs, patternVars)
         : stdoutPath
@@ -691,14 +1019,22 @@ export class SlurmScheduler {
         submittedAtMs: Date.now(),
         state: 'PD',
         reason: 'Priority',
-        nodelist: alloc.node.name,
+        nodelist,
         exitCode: 0,
         elapsedSeconds: 0,
       }
 
       this.jobs.push(job)
       this.opts.onStateChange?.()
-      this.scheduleJobExecution(job, scriptContent, scriptArgs, ctx.env, merged.exportAll)
+      this.scheduleJobExecution(
+        job,
+        scriptContent,
+        scriptArgs,
+        ctx.env,
+        merged.exportAll,
+        rawOutputPattern,
+        merged.errorPattern,
+      )
 
       const outDirExists = await this.opts.fs.exists(outDirHint)
       const warn = !outDirExists
@@ -745,12 +1081,23 @@ export class SlurmScheduler {
       }
 
       const partitionName = req.partition ?? this.defaultPartition().name
-      const alloc = this.resolveAllocation(partitionName, req.nodes, req.cpusPerTask, req.gpusPerNode, req.memoryMiB)
+      const alloc = this.resolveAllocation(
+        partitionName,
+        req.nodes,
+        req.cpusPerTask,
+        req.gpusPerNode,
+        req.memoryMiB,
+        true,
+      )
       if ('error' in alloc) {
         return { stdout: '', stderr: `srun: error: Unable to allocate resources: ${alloc.error}\n`, exitCode: 1 }
       }
 
-      const visibleGpus = Array.from({ length: req.gpusPerNode }, (_, idx) => String(idx)).join(',')
+      const primaryNode = alloc.nodes[0]!.name
+      const nodelist = formatSlurmNodelist(alloc.nodes.map(n => n.name))
+      const jobId = this.nextJobId++
+      this.assignJobResources(jobId, alloc.nodes, req.gpusPerNode)
+      const visibleGpus = this.getJobVisibleGpus(jobId, primaryNode)
       const workDir = req.chdir ? this.opts.fs.resolvePath(ctx.cwd, req.chdir) : ctx.cwd
       const env: Record<string, string> = {}
       if (req.exportAll) {
@@ -765,12 +1112,14 @@ export class SlurmScheduler {
         env.PATH = BASE_SYSTEM_PATH
         env.SCRATCH = this.opts.profile.scratchDir
       }
-      env.HOSTNAME = alloc.node.name
+      env.HOSTNAME = primaryNode
       env.PWD = workDir
       env.SLURM_CLUSTER_NAME = this.opts.profile.id
+      env.SLURM_JOB_ID = String(jobId)
+      env.SLURM_JOBID = String(jobId)
       env.SLURM_JOB_PARTITION = alloc.partition.name
-      env.SLURM_JOB_NODELIST = alloc.node.name
-      env.SLURM_NODELIST = alloc.node.name
+      env.SLURM_JOB_NODELIST = nodelist
+      env.SLURM_NODELIST = nodelist
       env.SLURM_NNODES = String(req.nodes)
       env.SLURM_CPUS_PER_TASK = String(req.cpusPerTask)
       env.SLURM_GPUS_ON_NODE = String(req.gpusPerNode)
@@ -780,9 +1129,6 @@ export class SlurmScheduler {
       const shellTargets = new Set(['bash', 'sh', 'zsh'])
       const onlyShellFlags = parsed.rest.slice(1).every(a => a === '-i' || a === '-l' || a === '--login')
       if (wantsPty && shellTargets.has(targetProg) && onlyShellFlags && this.opts.onEnterInteractiveShell) {
-        const jobId = this.nextJobId++
-        env.SLURM_JOB_ID = String(jobId)
-        env.SLURM_JOBID = String(jobId)
         const job: SlurmJob = {
           id: jobId,
           name: req.jobName ?? 'interactive',
@@ -800,7 +1146,7 @@ export class SlurmScheduler {
           submittedAtMs: Date.now(),
           state: 'R',
           reason: 'None',
-          nodelist: alloc.node.name,
+          nodelist,
           exitCode: 0,
           elapsedSeconds: 1,
         }
@@ -810,7 +1156,7 @@ export class SlurmScheduler {
         return {
           stdout: [
             `srun: job ${jobId} queued and waiting for resources`,
-            `srun: job ${jobId} has been allocated resources (${alloc.node.name}, ${req.gpusPerNode} GPU${req.gpusPerNode === 1 ? '' : 's'})`,
+            `srun: job ${jobId} has been allocated resources (${nodelist}, ${req.gpusPerNode} GPU${req.gpusPerNode === 1 ? '' : 's'})`,
             '',
           ].join('\n'),
           stderr: '',
@@ -818,9 +1164,6 @@ export class SlurmScheduler {
         }
       }
 
-      const jobId = this.nextJobId++
-      env.SLURM_JOB_ID = String(jobId)
-      env.SLURM_JOBID = String(jobId)
       const stepJob: SlurmJob = {
         id: jobId,
         name: req.jobName ?? targetProg,
@@ -838,7 +1181,7 @@ export class SlurmScheduler {
         submittedAtMs: Date.now(),
         state: 'R',
         reason: 'None',
-        nodelist: alloc.node.name,
+        nodelist,
         exitCode: 0,
         elapsedSeconds: 1,
       }
@@ -853,6 +1196,7 @@ export class SlurmScheduler {
         env,
       })
 
+      this.clearJobResources(jobId)
       stepJob.exitCode = res.exitCode
       stepJob.loadedModulesAtFinish = parseLoadedModules(res.env)
       stepJob.state = res.exitCode === 0 ? 'CD' : 'F'

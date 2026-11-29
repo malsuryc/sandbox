@@ -2,7 +2,7 @@ import type { Bash, InMemoryFs } from 'just-bash/browser'
 import { defineLocalCommand } from './define-cmd.ts'
 import { hpc4Profile } from './hpc4-profile.ts'
 import { BASE_SYSTEM_PATH, createLmodCommand, parseLoadedModules, seedModuleFilesystem } from './lmod.ts'
-import { SlurmScheduler } from './slurm.ts'
+import { expandSlurmNodelist, SlurmScheduler } from './slurm.ts'
 import { createSystemCommands } from './system-commands.ts'
 import type {
   ClusterProfile,
@@ -431,7 +431,9 @@ export class SandboxSession {
           return { ok: true, message: `Connected to ${node.name}. Type "exit" to return.` }
         }
 
-        const activeJob = this.slurm.jobs.find(j => j.state === 'R' && j.nodelist === targetHost)
+        const activeJob = this.slurm.jobs.find(
+          j => j.state === 'R' && expandSlurmNodelist(j.nodelist).includes(targetHost),
+        )
         if (!activeJob) {
           return {
             ok: false,
@@ -443,7 +445,7 @@ export class SandboxSession {
           }
         }
 
-        const visibleGpus = Array.from({ length: activeJob.gpusPerNode }, (_, idx) => String(idx)).join(',')
+        const visibleGpus = this.slurm.getJobVisibleGpus(activeJob.id, targetHost)
         const nextEnv: Record<string, string> = {
           HOME: this.profile.homeDir,
           USER: this.profile.user,
