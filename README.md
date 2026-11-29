@@ -1,6 +1,6 @@
 # `@malsuryc/sandbox`
 
-Zero-backend HPC cluster sandbox (**Engine A**: `just-bash` + simulated **Slurm** + **Lmod** + `/home` & `/scratch` + `srun --pty` + `vim`/`nano`) designed for static sites and zero-config embedding into `hkust-asc/hub`.
+Zero-backend HPC cluster sandbox (**Engine A**: `just-bash` + simulated **Slurm** + **Lmod** + `/home` & `/scratch` + `srun --pty` + `vim`/`nano` + Stage 1 **`numactl` / `perf stat` / `stream` / `stencil`** & live **Roofline SVG** inspector) designed for static sites and zero-config embedding into `hkust-asc/hub`.
 
 ## Package Entrypoints
 

@@ -108,6 +108,38 @@ describe('Engine A — Lmod environment management', () => {
     assert.deepEqual(await session.complete('ml av'), ['avail'])
     assert.deepEqual(await session.complete('ml cu'), ['cuda/11.8', 'cuda/12.8'])
     assert.deepEqual(await session.complete('ml -cu'), ['-cuda/11.8', '-cuda/12.8'])
+
+    // Later-loaded modules prepend in front of earlier ones in PATH & CMAKE_PREFIX_PATH
+    await session.run('module load gcc/13.2 && module load cuda/12.8')
+    const pathParts = (session.env.PATH ?? '').split(':')
+    assert.ok(pathParts.indexOf('/opt/spack/cuda-12.8/bin') < pathParts.indexOf('/opt/spack/gcc-13.2/bin'))
+    assert.equal(session.env.CMAKE_PREFIX_PATH, '/opt/spack/cuda-12.8:/opt/spack/gcc-13.2')
+
+    // module unload / swap completion narrows to currently loaded modules
+    assert.deepEqual(await session.complete('module unload '), ['gcc/13.2', 'cuda/12.8'])
+    assert.deepEqual(await session.complete('ml -cu'), ['-cuda/12.8'])
+
+    // module swap rejects unloaded old-module and enforces family conflict checks
+    const badSwap = await session.run('module swap openmpi cuda/11.8')
+    assert.equal(badSwap.exitCode, 1)
+    assert.match(badSwap.stderr, /not currently loaded/)
+    const goodSwap = await session.run('module swap cuda/12.8 cuda/11.8')
+    assert.equal(goodSwap.exitCode, 0)
+    assert.deepEqual(session.loadedModules, ['gcc/13.2', 'cuda/11.8'])
+
+    // Simulated compilers validate missing inputs, emit runnable binaries, and mpirun executes across ranks
+    const missingSrc = await session.run('gcc missing.c -o app')
+    assert.equal(missingSrc.exitCode, 1)
+    assert.match(missingSrc.stderr, /No such file or directory/)
+
+    await session.writeFile('/home/cadet/hello.c', '#include <stdio.h>\nint main(){ printf("Hello HPC4!\\n"); return 0; }\n')
+    const compileRun = await session.run('gcc /home/cadet/hello.c -o /home/cadet/hello && /home/cadet/hello')
+    assert.equal(compileRun.exitCode, 0)
+    assert.equal(compileRun.stdout, 'Hello HPC4!\n')
+
+    const mpiRun = await session.run('module load openmpi/5.0 && mpirun -np 3 hostname')
+    assert.equal(mpiRun.exitCode, 0)
+    assert.equal(mpiRun.stdout, 'login01\nlogin01\nlogin01\n')
   })
 })
 
@@ -326,6 +358,12 @@ describe('Engine A — Interactive srun --pty, ssh pam_slurm_adopt, cache lscpu,
     assert.match(scontrolMix.stdout, /CPUAlloc=1 CPUTot=64.*State=MIXED/)
     assert.match(scontrolMix.stdout, /AllocTRES=cpu=1,mem=16384M,gres\/gpu=1/)
 
+    const scontrolPart = await session.run('scontrol show partition gpu-a30')
+    assert.equal(scontrolPart.exitCode, 0)
+    assert.match(scontrolPart.stdout, /PartitionName=gpu-a30/)
+    assert.match(scontrolPart.stdout, /Nodes=gpu\[01,02\]/)
+    assert.match(scontrolPart.stdout, /TRES=cpu=128,mem=1024G,node=2,gres\/gpu=8/)
+
     // Second 1-GPU allocation prefers idle gpu02 -> both nodes now mix (gpu[01,02])
     const secondAlloc = await session.run('srun -p gpu-a30 -G 1 --pty /bin/bash')
     assert.equal(secondAlloc.exitCode, 0)
@@ -361,6 +399,89 @@ describe('Engine A — Interactive srun --pty, ssh pam_slurm_adopt, cache lscpu,
     assert.equal(session.host, 'login01')
     const afterCancel = await session.run('sinfo -p gpu-a30')
     assert.match(afterCancel.stdout, /gpu-a30\*\s+up\s+1-00:00:00\s+2\s+idle\s+gpu\[01,02\]/)
+  })
+
+  it('calibrates numactl, perf stat, stream, stencil First-Touch, and Roofline SVG panel', async () => {
+    const session = new SandboxSession({ slurmDelaysMs: { pending: 0, run: 0 } })
+
+    // On single-socket login01: numactl --hardware shows 1 node (0); --membind=1 and benchmarks are rejected
+    const loginNuma = await session.run('numactl --hardware')
+    assert.equal(loginNuma.exitCode, 0)
+    assert.match(loginNuma.stdout, /available: 1 nodes \(0\)/)
+
+    const badLoginBind = await session.run('numactl --cpunodebind=0 --membind=1 hostname')
+    assert.equal(badLoginBind.exitCode, 1)
+    assert.match(badLoginBind.stderr, /out of range/)
+
+    const refusedLoginBench = await session.run('stencil --n 4096')
+    assert.equal(refusedLoginBench.exitCode, 2)
+    assert.match(refusedLoginBench.stderr, /refused on shared login node/)
+
+    // Allocate dual-socket cpu01 (2 sockets x 32 cores = 64 cores)
+    const enterCpu = await session.run('srun -p cpu -c 64 --pty /bin/bash')
+    assert.equal(enterCpu.exitCode, 0)
+    assert.equal(session.host, 'cpu01')
+
+    const cpuNuma = await session.run('numactl --hardware')
+    assert.equal(cpuNuma.exitCode, 0)
+    assert.match(cpuNuma.stdout, /available: 2 nodes \(0-1\)/)
+    assert.match(cpuNuma.stdout, /0:\s+10\s+21/)
+
+    // 1. Remote NUMA hop: CPUs on node 0, DRAM forced onto node 1 (compose perf stat + numactl)
+    const remoteRun = await session.run(
+      'perf stat -e cycles,instructions,cache-references,cache-misses,LLC-load-misses numactl --cpunodebind=0 --membind=1 stencil --n 4096',
+    )
+    assert.equal(remoteRun.exitCode, 0)
+    assert.match(remoteRun.stdout, /bottleneck="remote NUMA hop"/)
+    assert.match(remoteRun.stderr, /LLC-load-misses.*remote NUMA DRAM across UPI/)
+
+    // 2. Local 1-socket DRAM: CPUs & DRAM both on node 0 (~2x faster than remote NUMA hop)
+    const local1sRun = await session.run('numactl --cpunodebind=0 --membind=0 stencil 4096')
+    assert.equal(local1sRun.exitCode, 0)
+    assert.match(local1sRun.stdout, /bottleneck="1-socket DRAM"/)
+
+    // 3. 64-thread Serial First-Touch trap: 64 threads across 2 sockets, but Core 0 faulted 100% of pages onto node 0!
+    const serialFtRun = await session.run('OMP_NUM_THREADS=64 OMP_PROC_BIND=close stencil --n 4096 --init serial')
+    assert.equal(serialFtRun.exitCode, 0)
+    assert.match(serialFtRun.stdout, /bottleneck="1-socket DRAM"/)
+    assert.match(serialFtRun.stdout, /Serial first-touch trap/)
+
+    // 4. 64-thread Parallel First-Touch + OMP_PROC_BIND=close unlocks full 2-socket DDR5 roof!
+    const parallelFtRun = await session.run('OMP_NUM_THREADS=64 OMP_PROC_BIND=close stencil --n 4096 --init parallel')
+    assert.equal(parallelFtRun.exitCode, 0)
+    assert.match(parallelFtRun.stdout, /bottleneck="2-socket DRAM"/)
+
+    // 5. STREAM Triad & small cache-resident stencil (--n 512 -> compute bottleneck)
+    const streamRun = await session.run('OMP_NUM_THREADS=64 OMP_PROC_BIND=close stream')
+    assert.equal(streamRun.exitCode, 0)
+    assert.match(streamRun.stdout, /Bottleneck: 2-socket DRAM/)
+
+    const computeRun = await session.run('OMP_NUM_THREADS=64 OMP_PROC_BIND=close stencil --n 512 --init parallel')
+    assert.equal(computeRun.exitCode, 0)
+    assert.match(computeRun.stdout, /bottleneck="compute"/)
+
+    const runs = session.benchmarkRuns
+    assert.equal(runs.length, 6)
+    const [rRemote, rLocal1S, rSerialFt, rParallelFt, rStream, rCompute] = runs
+    assert.ok(rRemote!.achievedBandwidthGBps < 95)
+    assert.ok(rLocal1S!.achievedBandwidthGBps > rRemote!.achievedBandwidthGBps * 1.9)
+    assert.ok(rSerialFt!.achievedBandwidthGBps < rLocal1S!.achievedBandwidthGBps)
+    assert.ok(rParallelFt!.achievedBandwidthGBps > rSerialFt!.achievedBandwidthGBps * 2.4)
+    assert.ok(rStream!.achievedBandwidthGBps > 350)
+    assert.equal(rCompute!.bottleneck, 'compute')
+
+    // Roofline SVG panel appears at top of session.panels() with SVG plot and telemetry rows
+    const panels = await session.panels()
+    const roof = panels[0]!
+    assert.equal(roof.kind, 'svg')
+    assert.equal(roof.id, 'stage1-roofline')
+    if (roof.kind === 'svg') {
+      assert.match(roof.svg, /<svg viewBox="0 0 360 192"/)
+      assert.equal(roof.rows?.length, 6)
+    }
+
+    await session.run('exit')
+    assert.equal(session.host, 'login01')
   })
 })
 
