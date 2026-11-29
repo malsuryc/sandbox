@@ -1,7 +1,14 @@
-import type { Command } from 'just-bash/browser';
+import type { Command, InMemoryFs } from 'just-bash/browser';
 import type { ClusterProfile, ProcessSpec } from './types.js';
 export interface SystemCommandHooks {
+    readonly fs: InMemoryFs;
     readonly processes: ProcessSpec[];
+    readonly getNodeAllocatedMemMiB?: (nodeName: string) => number;
+    readonly execSubcommand?: (argv: readonly string[], cwd: string, env: Record<string, string>) => Promise<{
+        stdout: string;
+        stderr: string;
+        exitCode: number;
+    }>;
     onHardwareInspect?: (cmd: string) => void;
     onProcessSeen?: (pids: readonly number[]) => void;
     onProcessKilled?: (pid: number) => void;

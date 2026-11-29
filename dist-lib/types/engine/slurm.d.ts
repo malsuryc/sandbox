@@ -40,6 +40,7 @@ export declare class SlurmScheduler {
     private assignJobResources;
     getJobVisibleGpus(jobId: number, nodeName: string): string;
     private getNodeUsage;
+    getNodeAllocatedMemoryMiB(nodeName: string): number;
     effectiveNodeState(node: NodeSpec): NodeState;
     private resolveAllocation;
     private waitDelay;

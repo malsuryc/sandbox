@@ -24,6 +24,7 @@ export declare function parseNodeListSpec(raw: string, maxNodes: number): {
 export interface Stage1CommandHooks {
     readonly fs: InMemoryFs;
     readonly benchmarkRuns: BenchmarkRunRecord[];
+    readonly getNodeUsedMemoryMiB?: (nodeName: string) => number;
     readonly execSubcommand: (argv: readonly string[], cwd: string, env: Record<string, string>) => Promise<{
         stdout: string;
         stderr: string;

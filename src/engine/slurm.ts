@@ -390,6 +390,10 @@ export class SlurmScheduler {
     return { runningJobs, cpus, gpus, memoryMiB }
   }
 
+  getNodeAllocatedMemoryMiB(nodeName: string): number {
+    return this.getNodeUsage(nodeName).memoryMiB
+  }
+
   effectiveNodeState(node: NodeSpec): NodeState {
     const baseline: NodeState = node.state ?? 'idle'
     if (baseline === 'down') return 'down'
@@ -857,8 +861,12 @@ export class SlurmScheduler {
 
     const scontrolCmd = defineCommand('scontrol', async (args) => {
       this.opts.onCommandInspect?.('scontrol')
-      if (args[0] === 'show' && args[1] === 'job') {
-        const targetId = args[2] ? Number.parseInt(args[2], 10) : undefined
+      const verb = args[0]
+      const entity = args[1]
+      const target = args[2]
+
+      if (verb === 'show' && (entity === 'job' || entity === 'jobs')) {
+        const targetId = target ? Number.parseInt(target, 10) : undefined
         const matching = targetId !== undefined ? this.jobs.filter(j => j.id === targetId) : this.jobs
         if (!matching.length) {
           return { stdout: '', stderr: 'slurm_load_jobs error: Invalid job id specified\n', exitCode: 1 }
@@ -877,9 +885,11 @@ export class SlurmScheduler {
         return { stdout: `${blocks.join('\n\n')}\n`, stderr: '', exitCode: 0 }
       }
 
-      if (args[0] === 'show' && args[1] === 'node') {
-        const target = args[2]
-        const nodes = target ? this.opts.profile.nodes.filter(n => n.name === target) : this.opts.profile.nodes
+      if (verb === 'show' && (entity === 'node' || entity === 'nodes')) {
+        const targetNames = target ? new Set(expandSlurmNodelist(target)) : null
+        const nodes = targetNames
+          ? this.opts.profile.nodes.filter(n => targetNames.has(n.name))
+          : this.opts.profile.nodes
         if (!nodes.length) {
           return { stdout: '', stderr: `Node ${target} not found\n`, exitCode: 1 }
         }
@@ -900,8 +910,44 @@ export class SlurmScheduler {
         return { stdout: `${blocks.join('\n\n')}\n`, stderr: '', exitCode: 0 }
       }
 
+      if (verb === 'show' && (entity === 'partition' || entity === 'partitions')) {
+        const parts = target
+          ? this.opts.profile.partitions.filter(p => p.name === target.replace(/\*$/, ''))
+          : this.opts.profile.partitions
+        if (!parts.length) {
+          return { stdout: '', stderr: `Partition ${target} not found\n`, exitCode: 1 }
+        }
+        const blocks = parts.map(p => {
+          const partNodes = p.nodes
+            .map(name => this.opts.profile.nodes.find(n => n.name === name))
+            .filter((n): n is NodeSpec => n !== undefined)
+          const totalCpus = partNodes.reduce((sum, n) => sum + n.sockets * n.coresPerSocket, 0)
+          const totalMemGiB = Math.round(partNodes.reduce((sum, n) => sum + n.memoryMiB, 0) / 1024)
+          const totalGpus = partNodes.reduce((sum, n) => sum + (n.gpu?.count ?? 0), 0)
+          const hrs = Math.floor(p.maxTimeMinutes / 60)
+          const maxTime =
+            hrs >= 24
+              ? `${Math.floor(hrs / 24)}-${String(hrs % 24).padStart(2, '0')}:00:00`
+              : `${String(hrs).padStart(2, '0')}:00:00`
+          const tres = [
+            `cpu=${totalCpus}`,
+            `mem=${totalMemGiB}G`,
+            `node=${partNodes.length}`,
+            ...(totalGpus > 0 ? [`gres/gpu=${totalGpus}`] : []),
+          ].join(',')
+          return [
+            `PartitionName=${p.name}`,
+            `   AllowGroups=ALL Default=${p.default ? 'YES' : 'NO'} State=UP`,
+            `   MaxNodes=${partNodes.length} MaxTime=${maxTime} TotalCPUs=${totalCpus} TotalNodes=${partNodes.length}`,
+            `   Nodes=${formatSlurmNodelist(p.nodes)}`,
+            `   TRES=${tres}`,
+          ].join('\n')
+        })
+        return { stdout: `${blocks.join('\n\n')}\n`, stderr: '', exitCode: 0 }
+      }
+
       return {
-        stdout: 'Usage: scontrol show job [jobid] | scontrol show node [nodename]\n',
+        stdout: 'Usage: scontrol show job [jobid] | scontrol show node [nodename] | scontrol show partition [name]\n',
         stderr: '',
         exitCode: 0,
       }

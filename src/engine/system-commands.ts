@@ -1,4 +1,4 @@
-import type { Command } from 'just-bash/browser'
+import type { Command, InMemoryFs } from 'just-bash/browser'
 import { defineLocalCommand as defineCommand } from './define-cmd.ts'
 import { STAGE1_TLDR_PAGES } from './stage1-tools.ts'
 import type { ClusterProfile, NodeSpec, ProcessSpec } from './types.ts'
@@ -75,7 +75,14 @@ const TLDR_PAGES: Readonly<Record<string, string>> = {
 }
 
 export interface SystemCommandHooks {
+  readonly fs: InMemoryFs
   readonly processes: ProcessSpec[]
+  readonly getNodeAllocatedMemMiB?: (nodeName: string) => number
+  readonly execSubcommand?: (
+    argv: readonly string[],
+    cwd: string,
+    env: Record<string, string>,
+  ) => Promise<{ stdout: string; stderr: string; exitCode: number }>
   onHardwareInspect?: (cmd: string) => void
   onProcessSeen?: (pids: readonly number[]) => void
   onProcessKilled?: (pid: number) => void
@@ -142,8 +149,14 @@ export function createSystemCommands(
     const host = ctx.env.get('HOSTNAME') || profile.loginHost
     const node = resolveCurrentNode(profile, host)
     const totalMiB = node.memoryMiB
-    const usedMiB = Math.round(totalMiB * 0.08)
-    const freeMiB = totalMiB - usedMiB
+    const baseUsedMiB = Math.round(totalMiB * 0.08)
+    const processMemMiB =
+      host === profile.loginHost
+        ? hooks.processes.reduce((sum, p) => sum + p.memoryMiB, 0)
+        : 0
+    const slurmAllocMiB = hooks.getNodeAllocatedMemMiB?.(node.name) ?? 0
+    const usedMiB = Math.min(totalMiB - 1024, baseUsedMiB + processMemMiB + slurmAllocMiB)
+    const freeMiB = Math.max(0, totalMiB - usedMiB)
     const fmt = (mib: number) => (human ? `${Math.round(mib / 1024)}Gi` : String(mib))
     const lines = [
       '               total        used        free      shared  buff/cache   available',
@@ -386,6 +399,201 @@ export function createSystemCommands(
     return { stdout: res.message ? `${res.message}\n` : '', stderr: '', exitCode: 0 }
   })
 
+  const compilerStubCmd = defineCommand('__hpc_compiler_stub', async (args, ctx) => {
+    const tool = args[0] ?? 'gcc'
+    const release = args[1] ?? '13.2.0'
+    const cli = args.slice(2)
+
+    if (cli.includes('--help') || cli.includes('-h')) {
+      return {
+        stdout: `Usage: ${tool} [options] <source-file...> [-o <output>]\n`,
+        stderr: '',
+        exitCode: 0,
+      }
+    }
+
+    let outFile: string | undefined
+    let compileOnly = false
+    const sources: string[] = []
+    const flagsWithValue = new Set(['-I', '-L', '-l', '-D', '-U', '-arch', '-gencode', '-Xcompiler', '-std'])
+
+    for (let i = 0; i < cli.length; i++) {
+      const a = cli[i]!
+      if (a === '-o') {
+        const next = cli[++i]
+        if (!next) {
+          return { stdout: '', stderr: `${tool}: error: missing filename after '-o'\n`, exitCode: 1 }
+        }
+        outFile = next
+      } else if (a.startsWith('-o') && a.length > 2) {
+        outFile = a.slice(2)
+      } else if (a === '-c') {
+        compileOnly = true
+      } else if (flagsWithValue.has(a)) {
+        i++
+      } else if (a.startsWith('-')) {
+        continue
+      } else {
+        sources.push(a)
+      }
+    }
+
+    if (!sources.length) {
+      return {
+        stdout: '',
+        stderr: `${tool}: fatal error: no input files\ncompilation terminated.\n`,
+        exitCode: 1,
+      }
+    }
+
+    for (const src of sources) {
+      const resolvedSrc = hooks.fs.resolvePath(ctx.cwd, src)
+      if (!(await hooks.fs.exists(resolvedSrc))) {
+        return {
+          stdout: '',
+          stderr: `${tool}: error: ${src}: No such file or directory\n${tool}: fatal error: no input files\ncompilation terminated.\n`,
+          exitCode: 1,
+        }
+      }
+    }
+
+    const firstSrc = sources[0]!
+    const defaultOut = compileOnly
+      ? `${firstSrc.replace(/\.[^./]+$/, '').split('/').at(-1) ?? 'out'}.o`
+      : 'a.out'
+    const targetPath = hooks.fs.resolvePath(ctx.cwd, outFile ?? defaultOut)
+    const slash = targetPath.lastIndexOf('/')
+    if (slash > 0) await hooks.fs.mkdir(targetPath.slice(0, slash), { recursive: true })
+
+    if (compileOnly) {
+      await hooks.fs.writeFile(targetPath, `# simulated object (${tool} ${release}): ${sources.join(' ')}\n`)
+      return { stdout: '', stderr: '', exitCode: 0 }
+    }
+
+    const srcContents = await Promise.all(
+      sources.map(async s => hooks.fs.readFile(hooks.fs.resolvePath(ctx.cwd, s))),
+    )
+    const combinedSrc = srcContents.join('\n')
+    const printfMatches = [...combinedSrc.matchAll(/printf\s*\(\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g)]
+    const coutMatches = [...combinedSrc.matchAll(/<<\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g)]
+    const literalLines = [
+      ...printfMatches.map(m => m[1]!.replace(/\\n/g, '\n').replace(/\\t/g, '\t')),
+      ...coutMatches.map(m => m[1]!.replace(/\\n/g, '\n').replace(/\\t/g, '\t')),
+    ]
+
+    const isCuda = tool === 'nvcc' || sources.some(s => s.endsWith('.cu'))
+    const isMpi = tool === 'mpicc' || tool === 'mpicxx' || /\bMPI_Init\b/.test(combinedSrc)
+
+    const bodyLines = ['#!/bin/bash']
+    if (isCuda) {
+      bodyLines.push(
+        'if [ "${HOSTNAME:-login01}" = "login01" ] || [ -z "${CUDA_VISIBLE_DEVICES:-}" ]; then',
+        '  echo "CUDA runtime error: no CUDA-capable device is detected (allocate a GPU node via srun or sbatch)" >&2',
+        '  exit 1',
+        'fi',
+      )
+    }
+    if (literalLines.length) {
+      const text = literalLines.join('')
+      const normalized = text.endsWith('\n') ? text.slice(0, -1) : text
+      for (const ln of normalized.split('\n')) {
+        bodyLines.push(`echo ${ JSON.stringify(ln) }`)
+      }
+    } else if (isMpi) {
+      bodyLines.push(
+        'echo "[rank ${OMPI_COMM_WORLD_RANK:-0}/${OMPI_COMM_WORLD_SIZE:-1} on $(hostname)] MPI binary built with ' +
+          `${tool} (${sources.join(', ')})"`,
+      )
+    } else {
+      bodyLines.push(
+        `echo "[$(hostname)] Executed ${outFile ?? defaultOut} (built from ${sources.join(', ')} with ${tool} ${release})"`,
+      )
+    }
+    bodyLines.push('')
+
+    await hooks.fs.writeFile(targetPath, bodyLines.join('\n'))
+    await hooks.fs.chmod(targetPath, 0o755)
+    return { stdout: '', stderr: '', exitCode: 0 }
+  })
+
+  const mpirunCmd = defineCommand('__hpc_mpirun', async (args, ctx) => {
+    if (!args.length || args.includes('--help') || args.includes('-h')) {
+      return {
+        stdout: [
+          'mpirun (Open MPI 5.0.5) — Launch distributed MPI ranks',
+          'Usage: mpirun [-np <ranks> | -n <ranks>] <program> [args...]',
+          '',
+        ].join('\n'),
+        stderr: '',
+        exitCode: args.length ? 0 : 1,
+      }
+    }
+
+    let np: number | undefined
+    const cmdArgv: string[] = []
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i]!
+      if (a === '--') {
+        cmdArgv.push(...args.slice(i + 1))
+        break
+      }
+      if (!a.startsWith('-')) {
+        cmdArgv.push(...args.slice(i))
+        break
+      }
+      if ((a === '-np' || a === '-n' || a === '-c') && args[i + 1]) {
+        np = Number.parseInt(args[++i]!, 10)
+      } else if (a.startsWith('--np=')) {
+        np = Number.parseInt(a.slice('--np='.length), 10)
+      } else if (a === '--oversubscribe' || a === '--bind-to' || a === '--map-by') {
+        if ((a === '--bind-to' || a === '--map-by') && args[i + 1]) i++
+      } else {
+        return { stdout: '', stderr: `mpirun: Error: unknown option "${a}"\n`, exitCode: 1 }
+      }
+    }
+
+    if (!cmdArgv.length) {
+      return { stdout: '', stderr: 'mpirun: Error: no executable was specified on the command line.\n', exitCode: 1 }
+    }
+    if (np !== undefined && (!Number.isFinite(np) || np < 1 || np > 64)) {
+      return { stdout: '', stderr: 'mpirun: Error: -np must be between 1 and 64.\n', exitCode: 1 }
+    }
+    if (!hooks.execSubcommand) {
+      return { stdout: '', stderr: 'mpirun: subcommand execution unavailable\n', exitCode: 1 }
+    }
+
+    const slurmCpus = Number.parseInt(ctx.env.get('SLURM_CPUS_PER_TASK') ?? '', 10)
+    const ranks = np ?? (Number.isFinite(slurmCpus) && slurmCpus > 0 ? Math.min(slurmCpus, 8) : 2)
+    const baseEnv: Record<string, string> = {}
+    for (const [k, v] of ctx.env.entries()) {
+      if (k !== '?') baseEnv[k] = v
+    }
+
+    let combinedOut = ''
+    let combinedErr = ''
+    for (let r = 0; r < ranks; r++) {
+      const rankEnv: Record<string, string> = {
+        ...baseEnv,
+        OMPI_COMM_WORLD_SIZE: String(ranks),
+        OMPI_COMM_WORLD_RANK: String(r),
+        OMPI_COMM_WORLD_LOCAL_RANK: String(r),
+        PMI_SIZE: String(ranks),
+        PMI_RANK: String(r),
+      }
+      const res = await hooks.execSubcommand(cmdArgv, ctx.cwd, rankEnv)
+      combinedOut += res.stdout
+      combinedErr += res.stderr
+      if (res.exitCode !== 0) {
+        return {
+          stdout: combinedOut,
+          stderr: `${combinedErr}mpirun noticed that process rank ${r} exited on signal/code ${res.exitCode}.\n`,
+          exitCode: res.exitCode,
+        }
+      }
+    }
+    return { stdout: combinedOut, stderr: combinedErr, exitCode: 0 }
+  })
+
   return [
     hostnameCmd,
     lscpuCmd,
@@ -395,6 +603,8 @@ export function createSystemCommands(
     killCmd,
     tldrCmd,
     vecBenchCmd,
+    compilerStubCmd,
+    mpirunCmd,
     nanoCmd,
     vimCmd,
     viCmd,

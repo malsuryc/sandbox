@@ -151,12 +151,23 @@ export const hpc4Profile: ClusterProfile = {
         {
           name: 'gcc',
           script: `#!/bin/bash
-if [ "$1" = "--version" ]; then
+if [ "$1" = "--version" ] || [ "$1" = "-V" ]; then
   echo "gcc (Spack GCC) 13.2.0"
   echo "Copyright (C) 2023 Free Software Foundation, Inc."
   exit 0
 fi
-echo "gcc (sandbox): simulated compiler check ok ($*)"
+__hpc_compiler_stub gcc 13.2.0 "$@"
+`,
+        },
+        {
+          name: 'g++',
+          script: `#!/bin/bash
+if [ "$1" = "--version" ] || [ "$1" = "-V" ]; then
+  echo "g++ (Spack GCC) 13.2.0"
+  echo "Copyright (C) 2023 Free Software Foundation, Inc."
+  exit 0
+fi
+__hpc_compiler_stub g++ 13.2.0 "$@"
 `,
         },
       ],
@@ -171,7 +182,6 @@ echo "gcc (sandbox): simulated compiler check ok ($*)"
       prependLdLibraryPath: ['/opt/spack/cuda-11.8/lib64'],
       setenv: {
         CUDA_HOME: '/opt/spack/cuda-11.8',
-        CMAKE_PREFIX_PATH: '/opt/spack/cuda-11.8',
       },
       executables: [
         {
@@ -182,7 +192,7 @@ if [ "$1" = "--version" ] || [ "$1" = "-V" ]; then
   echo "Cuda compilation tools, release 11.8, V11.8.89"
   exit 0
 fi
-echo "nvcc 11.8: use --version to inspect toolkit"
+__hpc_compiler_stub nvcc 11.8 "$@"
 `,
         },
         {
@@ -204,7 +214,6 @@ __hpc_vec_bench --cuda-release 11.8 "$@"
       prependLdLibraryPath: ['/opt/spack/cuda-12.8/lib64'],
       setenv: {
         CUDA_HOME: '/opt/spack/cuda-12.8',
-        CMAKE_PREFIX_PATH: '/opt/spack/cuda-12.8',
       },
       executables: [
         {
@@ -216,7 +225,7 @@ if [ "$1" = "--version" ] || [ "$1" = "-V" ]; then
   echo "Build cuda_12.8.r12.8/compiler.35404655_0"
   exit 0
 fi
-echo "nvcc 12.8: use --version to inspect toolkit"
+__hpc_compiler_stub nvcc 12.8 "$@"
 `,
         },
         {
@@ -238,6 +247,9 @@ __hpc_vec_bench --cuda-release 12.8 "$@"
       prependLdLibraryPath: ['/opt/spack/openmpi-5.0/lib'],
       setenv: {
         MPI_HOME: '/opt/spack/openmpi-5.0',
+        MPICC: '/opt/spack/openmpi-5.0/bin/mpicc',
+        MPICXX: '/opt/spack/openmpi-5.0/bin/mpicxx',
+        MPIFC: '/opt/spack/openmpi-5.0/bin/mpifort',
       },
       executables: [
         {
@@ -247,8 +259,37 @@ if [ "$1" = "--version" ] || [ "$1" = "-V" ]; then
   echo "mpirun (Open MPI) 5.0.5"
   exit 0
 fi
-shift 0
-echo "mpirun (sandbox): use srun inside Slurm allocations ($*)"
+__hpc_mpirun "$@"
+`,
+        },
+        {
+          name: 'mpiexec',
+          script: `#!/bin/bash
+if [ "$1" = "--version" ] || [ "$1" = "-V" ]; then
+  echo "mpiexec (Open MPI) 5.0.5"
+  exit 0
+fi
+__hpc_mpirun "$@"
+`,
+        },
+        {
+          name: 'mpicc',
+          script: `#!/bin/bash
+if [ "$1" = "--version" ] || [ "$1" = "-V" ]; then
+  echo "gcc (Spack GCC / Open MPI 5.0.5 wrapper) 13.2.0"
+  exit 0
+fi
+__hpc_compiler_stub mpicc 5.0.5 "$@"
+`,
+        },
+        {
+          name: 'mpicxx',
+          script: `#!/bin/bash
+if [ "$1" = "--version" ] || [ "$1" = "-V" ]; then
+  echo "g++ (Spack GCC / Open MPI 5.0.5 wrapper) 13.2.0"
+  exit 0
+fi
+__hpc_compiler_stub mpicxx 5.0.5 "$@"
 `,
         },
       ],

@@ -366,9 +366,27 @@ export class SandboxSession {
       },
     })
 
+    const execSubcommand = async (
+      argv: readonly string[],
+      cwd: string,
+      env: Record<string, string>,
+    ) => {
+      const quoted = argv.map(shellQuote).join(' ')
+      const sub = await this.bash.exec(`source /etc/profile.d/lmod.sh\n${quoted}`, {
+        cwd,
+        env,
+        replaceEnv: true,
+        rawScript: true,
+      })
+      return { stdout: sub.stdout, stderr: sub.stderr, exitCode: sub.exitCode }
+    }
+
     const lmodCmd = createLmodCommand(this.profile)
     const sysCmds = createSystemCommands(this.profile, {
+      fs: this.fs,
       processes: this.processes,
+      getNodeAllocatedMemMiB: nodeName => this.slurm.getNodeAllocatedMemoryMiB(nodeName),
+      execSubcommand,
       onOpenEditor: async (kind, rawPath, cwd) => {
         if (!this.interactiveEditors) {
           return { ok: false, message: 'interactive editors are disabled in this session' }
@@ -489,16 +507,14 @@ export class SandboxSession {
     const stage1Cmds = createStage1Commands(this.profile, {
       fs: this.fs,
       benchmarkRuns: this.benchmarkRuns,
-      execSubcommand: async (argv, cwd, env) => {
-        const quoted = argv.map(shellQuote).join(' ')
-        const sub = await this.bash.exec(`source /etc/profile.d/lmod.sh\n${quoted}`, {
-          cwd,
-          env,
-          replaceEnv: true,
-          rawScript: true,
-        })
-        return { stdout: sub.stdout, stderr: sub.stderr, exitCode: sub.exitCode }
+      getNodeUsedMemoryMiB: nodeName => {
+        const procMiB =
+          nodeName === this.profile.loginHost
+            ? this.processes.reduce((sum, p) => sum + p.memoryMiB, 0)
+            : 0
+        return procMiB + this.slurm.getNodeAllocatedMemoryMiB(nodeName)
       },
+      execSubcommand,
       onBenchmarkRecorded: () => {
         this.notify()
       },
@@ -938,23 +954,38 @@ export class SandboxSession {
       'av',
       'spider',
     ]
+    const moduleUnloadSubs = ['unload', 'rm', 'del']
     const moduleNoArgSubs = ['list', 'purge', 'reset', 'help', '-h', '--help']
     if (first === 'module' && tokens.length === 2) {
       return moduleSubs.filter(s => s.startsWith(current))
+    }
+    if (first === 'module' && moduleUnloadSubs.includes(second ?? '')) {
+      return this.loadedModules.filter(id => id.startsWith(current))
+    }
+    if (first === 'module' && (second === 'swap' || second === 'switch') && tokens.length === 3) {
+      return this.loadedModules.filter(id => id.startsWith(current))
     }
     if (first === 'module' && moduleArgSubs.includes(second ?? '')) {
       return this.profile.modules.map(m => m.id).filter(id => id.startsWith(current))
     }
     if (first === 'ml' && tokens.length === 2) {
       if (current.startsWith('-')) {
-        return this.profile.modules.map(m => `-${m.id}`).filter(id => id.startsWith(current))
+        const pool = this.loadedModules.length ? this.loadedModules : this.profile.modules.map(m => m.id)
+        return pool.map(id => `-${id}`).filter(id => id.startsWith(current))
       }
       return [...moduleSubs, ...this.profile.modules.map(m => m.id)].filter(c => c.startsWith(current))
     }
     if (first === 'ml' && tokens.length >= 3) {
       if (moduleNoArgSubs.includes(second ?? '')) return []
+      if (moduleUnloadSubs.includes(second ?? '')) {
+        return this.loadedModules.filter(id => id.startsWith(current))
+      }
+      if ((second === 'swap' || second === 'switch') && tokens.length === 3) {
+        return this.loadedModules.filter(id => id.startsWith(current))
+      }
       if (current.startsWith('-') && !moduleArgSubs.includes(second ?? '')) {
-        return this.profile.modules.map(m => `-${m.id}`).filter(id => id.startsWith(current))
+        const pool = this.loadedModules.length ? this.loadedModules : this.profile.modules.map(m => m.id)
+        return pool.map(id => `-${id}`).filter(id => id.startsWith(current))
       }
       return this.profile.modules.map(m => m.id).filter(id => id.startsWith(current))
     }

@@ -108,6 +108,38 @@ describe('Engine A — Lmod environment management', () => {
     assert.deepEqual(await session.complete('ml av'), ['avail'])
     assert.deepEqual(await session.complete('ml cu'), ['cuda/11.8', 'cuda/12.8'])
     assert.deepEqual(await session.complete('ml -cu'), ['-cuda/11.8', '-cuda/12.8'])
+
+    // Later-loaded modules prepend in front of earlier ones in PATH & CMAKE_PREFIX_PATH
+    await session.run('module load gcc/13.2 && module load cuda/12.8')
+    const pathParts = (session.env.PATH ?? '').split(':')
+    assert.ok(pathParts.indexOf('/opt/spack/cuda-12.8/bin') < pathParts.indexOf('/opt/spack/gcc-13.2/bin'))
+    assert.equal(session.env.CMAKE_PREFIX_PATH, '/opt/spack/cuda-12.8:/opt/spack/gcc-13.2')
+
+    // module unload / swap completion narrows to currently loaded modules
+    assert.deepEqual(await session.complete('module unload '), ['gcc/13.2', 'cuda/12.8'])
+    assert.deepEqual(await session.complete('ml -cu'), ['-cuda/12.8'])
+
+    // module swap rejects unloaded old-module and enforces family conflict checks
+    const badSwap = await session.run('module swap openmpi cuda/11.8')
+    assert.equal(badSwap.exitCode, 1)
+    assert.match(badSwap.stderr, /not currently loaded/)
+    const goodSwap = await session.run('module swap cuda/12.8 cuda/11.8')
+    assert.equal(goodSwap.exitCode, 0)
+    assert.deepEqual(session.loadedModules, ['gcc/13.2', 'cuda/11.8'])
+
+    // Simulated compilers validate missing inputs, emit runnable binaries, and mpirun executes across ranks
+    const missingSrc = await session.run('gcc missing.c -o app')
+    assert.equal(missingSrc.exitCode, 1)
+    assert.match(missingSrc.stderr, /No such file or directory/)
+
+    await session.writeFile('/home/cadet/hello.c', '#include <stdio.h>\nint main(){ printf("Hello HPC4!\\n"); return 0; }\n')
+    const compileRun = await session.run('gcc /home/cadet/hello.c -o /home/cadet/hello && /home/cadet/hello')
+    assert.equal(compileRun.exitCode, 0)
+    assert.equal(compileRun.stdout, 'Hello HPC4!\n')
+
+    const mpiRun = await session.run('module load openmpi/5.0 && mpirun -np 3 hostname')
+    assert.equal(mpiRun.exitCode, 0)
+    assert.equal(mpiRun.stdout, 'login01\nlogin01\nlogin01\n')
   })
 })
 
@@ -325,6 +357,12 @@ describe('Engine A — Interactive srun --pty, ssh pam_slurm_adopt, cache lscpu,
     const scontrolMix = await session.run('scontrol show node gpu01')
     assert.match(scontrolMix.stdout, /CPUAlloc=1 CPUTot=64.*State=MIXED/)
     assert.match(scontrolMix.stdout, /AllocTRES=cpu=1,mem=16384M,gres\/gpu=1/)
+
+    const scontrolPart = await session.run('scontrol show partition gpu-a30')
+    assert.equal(scontrolPart.exitCode, 0)
+    assert.match(scontrolPart.stdout, /PartitionName=gpu-a30/)
+    assert.match(scontrolPart.stdout, /Nodes=gpu\[01,02\]/)
+    assert.match(scontrolPart.stdout, /TRES=cpu=128,mem=1024G,node=2,gres\/gpu=8/)
 
     // Second 1-GPU allocation prefers idle gpu02 -> both nodes now mix (gpu[01,02])
     const secondAlloc = await session.run('srun -p gpu-a30 -G 1 --pty /bin/bash')

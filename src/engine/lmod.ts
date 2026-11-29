@@ -56,6 +56,7 @@ function renderLuaModulefile(spec: ModuleSpec): string {
   ]
   for (const p of spec.prependPath ?? []) lines.push(`prepend_path("PATH", "${p}")`)
   for (const p of spec.prependLdLibraryPath ?? []) lines.push(`prepend_path("LD_LIBRARY_PATH", "${p}")`)
+  lines.push(`prepend_path("CMAKE_PREFIX_PATH", "${spec.prefix}")`)
   for (const [k, v] of Object.entries(spec.setenv ?? {})) lines.push(`setenv("${k}", "${v}")`)
   return `${lines.join('\n')}\n`
 }
@@ -135,13 +136,14 @@ function computeEnvironmentTransition(
   const existingPathParts = (currentEnv.get('PATH') || BASE_SYSTEM_PATH)
     .split(':')
     .filter(p => p && !managedPaths.has(p))
-  const nextPrependedPaths = nextSpecs.flatMap(m => m.prependPath ?? [])
+  // Later-loaded modules prepend in front of earlier-loaded modules (authentic Lmod behavior)
+  const nextPrependedPaths = [...nextSpecs].reverse().flatMap(m => m.prependPath ?? [])
   const finalPath = [...nextPrependedPaths, ...existingPathParts].join(':') || BASE_SYSTEM_PATH
 
   const existingLdParts = (currentEnv.get('LD_LIBRARY_PATH') || '')
     .split(':')
     .filter(p => p && !managedLdPaths.has(p))
-  const nextPrependedLd = nextSpecs.flatMap(m => m.prependLdLibraryPath ?? [])
+  const nextPrependedLd = [...nextSpecs].reverse().flatMap(m => m.prependLdLibraryPath ?? [])
   const finalLd = [...nextPrependedLd, ...existingLdParts].filter(Boolean).join(':')
 
   const statements: string[] = [
@@ -150,6 +152,15 @@ function computeEnvironmentTransition(
 
   if (finalLd) statements.push(`export LD_LIBRARY_PATH=${shellQuote(finalLd)}`)
   else statements.push('unset LD_LIBRARY_PATH')
+
+  const prevPrefixSet = new Set(prevSpecs.map(s => s.prefix))
+  const existingCmakeParts = (currentEnv.get('CMAKE_PREFIX_PATH') || '')
+    .split(':')
+    .filter(p => p && !prevPrefixSet.has(p))
+  const nextPrependedCmake = [...nextSpecs].reverse().map(s => s.prefix)
+  const finalCmake = [...new Set([...nextPrependedCmake, ...existingCmakeParts])].filter(Boolean).join(':')
+  if (finalCmake) statements.push(`export CMAKE_PREFIX_PATH=${shellQuote(finalCmake)}`)
+  else statements.push('unset CMAKE_PREFIX_PATH')
 
   // Unset setenv keys from unloaded modules first, then apply active modules in order
   const keysToClear = new Set<string>()
@@ -320,19 +331,27 @@ export function createLmodCommand(
         return { stdout: '', stderr: 'Usage: module swap <old-module> <new-module>\n', exitCode: 1 }
       }
       const [oldQuery, newQuery] = rest
-      const newSpec = resolveModuleSpec(profile, newQuery)
-      if (!newSpec) {
+      const matchesOld = (id: string) => {
+        if (id === oldQuery || id.startsWith(`${oldQuery}/`)) return true
+        const loadedSpec = profile.modules.find(m => m.id === id)
+        return Boolean(loadedSpec && loadedSpec.family === oldQuery)
+      }
+      if (!loaded.some(matchesOld)) {
         return {
           stdout: '',
-          stderr: `Lmod has detected the following error: The following module(s) are unknown: "${newQuery}"\n`,
+          stderr: `Lmod has detected the following error: Unable to swap "${oldQuery}": module is not currently loaded.\n`,
           exitCode: 1,
         }
       }
-      const next = loaded.filter(id => id !== oldQuery && !id.startsWith(`${oldQuery}/`) && id !== newSpec.id)
-      next.push(newSpec.id)
+      const next = loaded.filter(id => !matchesOld(id))
+      const notices: string[] = []
+      const res = applyLoadQuery(profile, next, notices, newQuery!)
+      if (!res.ok) {
+        return { stdout: '', stderr: res.stderr, exitCode: 1 }
+      }
       return {
         stdout: computeEnvironmentTransition(profile, ctx.env, next),
-        stderr: '',
+        stderr: notices.length ? `${notices.join('\n')}\n` : '',
         exitCode: 0,
       }
     }

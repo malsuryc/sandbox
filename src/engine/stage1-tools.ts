@@ -333,6 +333,7 @@ function evaluateMemoryPlacement(
 export interface Stage1CommandHooks {
   readonly fs: InMemoryFs
   readonly benchmarkRuns: BenchmarkRunRecord[]
+  readonly getNodeUsedMemoryMiB?: (nodeName: string) => number
   readonly execSubcommand: (
     argv: readonly string[],
     cwd: string,
@@ -398,7 +399,9 @@ export function createStage1Commands(
     if (args.includes('--hardware') || args.includes('-H')) {
       hooks.onHardwareInspect?.('numactl')
       const perNodeMiB = Math.round(node.memoryMiB / node.sockets)
-      const freeNodeMiB = Math.round(perNodeMiB * 0.92)
+      const extraUsedMiB = hooks.getNodeUsedMemoryMiB?.(node.name) ?? 0
+      const perSocketUsedMiB = Math.round(perNodeMiB * 0.08 + extraUsedMiB / node.sockets)
+      const freeNodeMiB = Math.max(512, perNodeMiB - perSocketUsedMiB)
       const lines: string[] = [
         `available: ${node.sockets} nodes (${node.sockets === 1 ? '0' : `0-${node.sockets - 1}`})`,
       ]
