@@ -6,6 +6,11 @@ import '@fontsource/ibm-plex-mono/500.css'
 import '@fontsource/ibm-plex-mono/600.css'
 import './ui/workbench.css'
 import './demo.css'
+import {
+  climbTheRooflineMission,
+  mountKernelArena,
+  type KernelArenaHandle,
+} from './kernels/index.ts'
 import { firstGpuSweepMission } from './missions/index.ts'
 import { mountSandbox, type SandboxWorkbenchHandle } from './ui/index.ts'
 
@@ -18,6 +23,7 @@ app.innerHTML = `
     <div class="demo-switcher-tabs">
       <a href="#practice" data-mode-link="practice">Guided Practice (first-gpu-sweep)</a>
       <a href="#playground" data-mode-link="playground">Free Cluster Playground</a>
+      <a href="#kernels" data-mode-link="kernels">Compute Kernel Arena (Wasm SIMD128 + WebGPU)</a>
     </div>
   </nav>
   <div id="sandbox-mount"></div>
@@ -25,19 +31,28 @@ app.innerHTML = `
 
 const mountEl = app.querySelector<HTMLElement>('#sandbox-mount')!
 const links = [...app.querySelectorAll<HTMLAnchorElement>('[data-mode-link]')]
-let currentHandle: SandboxWorkbenchHandle | null = null
+let currentHandle: SandboxWorkbenchHandle | KernelArenaHandle | null = null
 
 async function renderRoute(): Promise<void> {
-  const mode = window.location.hash === '#playground' ? 'playground' : 'practice'
+  const hash = window.location.hash
+  const mode =
+    hash === '#playground' ? 'playground' : hash === '#kernels' ? 'kernels' : 'practice'
   for (const link of links) {
     if (link.dataset.modeLink === mode) link.setAttribute('aria-current', 'page')
     else link.removeAttribute('aria-current')
   }
   currentHandle?.dispose()
-  currentHandle = await mountSandbox(mountEl, {
-    mission: mode === 'practice' ? firstGpuSweepMission : undefined,
-    chrome: 'standalone',
-  })
+  if (mode === 'kernels') {
+    currentHandle = await mountKernelArena(mountEl, {
+      chrome: 'standalone',
+      mission: climbTheRooflineMission,
+    })
+  } else {
+    currentHandle = await mountSandbox(mountEl, {
+      mission: mode === 'practice' ? firstGpuSweepMission : undefined,
+      chrome: 'standalone',
+    })
+  }
 }
 
 window.addEventListener('hashchange', () => {

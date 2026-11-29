@@ -1,0 +1,81 @@
+import { type WorkerFactory } from './cpu-runner.js';
+import { type ComputeKernelSession, type ComputeKernelSessionState, type CpuTileSize, type KernelBackend, type KernelId, type KernelMissionEvaluation, type KernelMissionSpec, type KernelPrecision, type KernelPreset, type KernelRunOptions, type KernelRunResult, type Panel, type WebGpuKernelId } from './types.js';
+import { type GpuNavigatorLike } from './webgpu-runner.js';
+export interface KernelStorageLike {
+    getItem(key: string): string | null;
+    setItem(key: string, value: string): void;
+    removeItem(key: string): void;
+}
+export interface KernelSessionOptions {
+    readonly mission?: KernelMissionSpec;
+    readonly initialKernelId?: KernelId;
+    readonly initialPrecision?: KernelPrecision;
+    readonly initialMatrixSize?: number;
+    readonly initialTileSize?: CpuTileSize;
+    readonly warmupRuns?: number;
+    readonly timedRuns?: number;
+    readonly storageKeyPrefix?: string | null;
+    readonly storage?: KernelStorageLike | null;
+    readonly workerFactory?: WorkerFactory;
+    readonly calibrateBandwidth?: boolean;
+    readonly gpu?: GpuNavigatorLike | null;
+    readonly ceilingOverrides?: Partial<{
+        readonly peakBandwidthGBps: number;
+        readonly cpuScalarPeakGflops: number;
+        readonly cpuSimdPeakGflops: number;
+        readonly webgpuComputePeakGflops: number;
+    }>;
+}
+export declare class KernelBenchmarkSession implements ComputeKernelSession {
+    readonly presets: readonly KernelPreset[];
+    readonly mission: KernelMissionSpec | null;
+    private readonly cpuRunner;
+    private readonly webgpuRunner;
+    private readonly ceilingOverrides;
+    private readonly storagePrefix;
+    private readonly storage;
+    private readonly listeners;
+    private readonly datasetCache;
+    private selectedKernelId;
+    private precision;
+    private n;
+    private tileSize;
+    private warmupRuns;
+    private timedRuns;
+    private wgslSources;
+    private running;
+    private history;
+    private lastError;
+    private nextRunId;
+    private readyPromise;
+    constructor(options?: KernelSessionOptions);
+    get state(): ComputeKernelSessionState;
+    ready(): Promise<void>;
+    selectKernel(kernelId: KernelId): void;
+    setPrecision(precision: KernelPrecision): void;
+    setMatrixSize(n: number): void;
+    setTileSize(tileSize: CpuTileSize): void;
+    setWgslSource(kernelId: WebGpuKernelId, source: string): void;
+    resetWgslSource(kernelId?: WebGpuKernelId): void;
+    evaluateMission(): KernelMissionEvaluation | null;
+    clearHistory(): void;
+    run(options?: KernelRunOptions): Promise<KernelRunResult>;
+    runLadder(backend?: KernelBackend): Promise<readonly KernelRunResult[]>;
+    panels(): readonly Panel[];
+    subscribe(listener: () => void): () => void;
+    dispose(): void;
+    private emit;
+    private knobsStorageKey;
+    private wgslStorageKey;
+    private loadPersistedKnobs;
+    private savePersistedKnobs;
+    private loadPersistedWgsl;
+    private savePersistedWgsl;
+    private removePersistedWgsl;
+    private getPreset;
+    private getOrComputeDataset;
+    private findBaselineGflops;
+    private computeActiveCeilings;
+    private recomputeHistoryRooflineAndSpeedups;
+}
+export declare function createKernelSession(options?: KernelSessionOptions): ComputeKernelSession;

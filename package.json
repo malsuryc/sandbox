@@ -26,7 +26,11 @@
       "types": "./dist-lib/types/ui/index.d.ts",
       "import": "./dist-lib/ui.js"
     },
-    "./ui/styles.css": "./dist-lib/styles.css"
+    "./ui/styles.css": "./dist-lib/styles.css",
+    "./kernels": {
+      "types": "./dist-lib/types/kernels/index.d.ts",
+      "import": "./dist-lib/kernels.js"
+    }
   },
   "scripts": {
     "dev": "vite",

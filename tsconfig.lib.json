@@ -10,5 +10,5 @@
     "rootDir": "./src",
     "types": []
   },
-  "include": ["src/index.ts", "src/missions/index.ts", "src/ui/index.ts"]
+  "include": ["src/index.ts", "src/missions/index.ts", "src/ui/index.ts", "src/kernels/index.ts"]
 }

@@ -33,6 +33,7 @@ export default defineConfig({
         index: fileURLToPath(new URL('./src/index.ts', import.meta.url)),
         missions: fileURLToPath(new URL('./src/missions/index.ts', import.meta.url)),
         ui: fileURLToPath(new URL('./src/ui/index.ts', import.meta.url)),
+        kernels: fileURLToPath(new URL('./src/kernels/index.ts', import.meta.url)),
       },
       formats: ['es'],
       fileName: (_format, entryName) => `${entryName}.js`,

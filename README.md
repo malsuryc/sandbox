@@ -10,6 +10,7 @@ Zero-backend HPC cluster sandbox (**Engine A**: `just-bash` + simulated **Slurm*
 | `@malsuryc/sandbox/ui` | Embeddable UI widget: `mountSandbox(el, options)` (Guided Practice 3-pane or Free Playground 2-pane, plus in-terminal `vim`/`nano` modal buffers) | Browser DOM only |
 | `@malsuryc/sandbox/ui/styles.css` | Strictly `.sb-root`-scoped stylesheet (zero `:root`/`body`/global leaks; customizable via `--sb-*` CSS variables; zero bundled fonts) | Scoped CSS |
 | `@malsuryc/sandbox/missions` | Demo reference mission (`firstGpuSweepMission`) | None |
+| `@malsuryc/sandbox/kernels` | Compute Kernel Arena (**Engine B**): freestanding `wasm32+simd128` Worker + WebGPU `WGSL` runner, live `Tile B` explorer, SVG Roofline, and `climbTheRooflineMission` | Headless session + `.sb-root` Arena UI |
 
 ---
 
@@ -122,12 +123,30 @@ const shell = new CompatShell()
 const { stdout, stderr, code } = await shell.run('seq 1 5 | awk "{s+=\$1} END {print s}"')
 ```
 
+### 5. Option D — Mount the Compute Kernel Arena (`@malsuryc/sandbox/kernels`)
+
+```ts
+import {
+  climbTheRooflineMission,
+  mountKernelArena,
+} from '@malsuryc/sandbox/kernels'
+
+const arena = await mountKernelArena(container, {
+  chrome: 'embedded',
+  mission: climbTheRooflineMission, // omit for Free Kernel Arena mode
+  storageKeyPrefix: 'hub-kernels',
+  onComplete(evaluation) {
+    console.log('Completed Roofline lab!', evaluation.summary)
+  },
+})
+```
+
 ---
 
 ## Standalone Development
 
 ```sh
 npm install
-npm run dev      # standalone demo (#practice and #playground)
+npm run dev      # standalone demo (#practice, #playground, and #kernels)
 npm run check    # unit tests + dist-lib package build + standalone Vite build
 ```
