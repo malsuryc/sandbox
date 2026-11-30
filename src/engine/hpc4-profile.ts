@@ -11,20 +11,40 @@ export const hpc4Profile: ClusterProfile = {
     {
       path: '/home/cadet',
       label: '/home/cadet',
-      quotaSummary: '200 GB quota · backed up (14d)',
-      retentionSummary: 'Keep source code, configs, and sbatch scripts here.',
+      filesystem: 'nfs-home:/export/home/cadet',
+      sizeGiB: 200,
+      softQuotaGiB: 190,
+      baseUsedGiB: 142,
+      baseUsedInodes: 49420,
+      inodeSoftLimit: 49500,
+      inodeHardLimit: 50000,
+      quotaSummary: '200 GB · 50k inode cap · backed up (14d)',
+      retentionSummary: 'Keep source code, configs, sbatch scripts, and compact summaries here; never dump checkpoint shards.',
     },
     {
       path: '/scratch/cadet',
       label: '/scratch/cadet',
-      quotaSummary: '500 GB quota · high-speed parallel FS',
-      retentionSummary: '60-day inactivity purge, not backed up. Write job outputs & datasets here.',
+      filesystem: 'lustre:/scratch/cadet',
+      sizeGiB: 500,
+      softQuotaGiB: 480,
+      baseUsedGiB: 18,
+      baseUsedInodes: 1240,
+      inodeSoftLimit: 1800000,
+      inodeHardLimit: 2000000,
+      quotaSummary: '500 GB · 2.0M inodes · parallel Lustre scratch',
+      retentionSummary: '60-day inactivity purge, not backed up. Stream checkpoints, logs, & large datasets here.',
     },
     {
       path: '/opt/spack',
       label: '/opt/spack',
-      quotaSummary: 'Read-only shared software stack',
-      retentionSummary: 'Pre-built compilers, MPI, and CUDA toolkits activated via Lmod.',
+      filesystem: 'cvmfs:/opt/spack',
+      sizeGiB: 500,
+      baseUsedGiB: 320,
+      baseUsedInodes: 410000,
+      inodeHardLimit: 2000000,
+      readOnly: true,
+      quotaSummary: 'Read-only shared Spack binary cache',
+      retentionSummary: 'Pre-built compilers, MPI, and CUDA toolkits inspected with spack find -p and activated via Lmod.',
     },
   ],
   nodes: [
@@ -140,6 +160,15 @@ export const hpc4Profile: ClusterProfile = {
       default: true,
       summary: 'GNU Compiler Collection 13.2.0 + freestanding Wasm SIMD128 gemm_bench',
       prefix: '/opt/spack/gcc-13.2',
+      spackSpec: 'gcc@13.2.0%gcc@11.4.1 arch=linux-rocky9-x86_64_v4',
+      spackHash: '7k2m4p9',
+      spackVariants: '+binutils+piclibs~bootstrap languages=c,c++,fortran',
+      spackDeps: [
+        'gmp@6.3.0/3a9f12c',
+        'mpfr@4.2.1/8c4d01e',
+        'mpc@1.3.1/5b71e90',
+        'zlib-ng@2.1.6/2e8a41b',
+      ],
       prependPath: ['/opt/spack/gcc-13.2/bin'],
       prependLdLibraryPath: ['/opt/spack/gcc-13.2/lib64'],
       setenv: {
@@ -184,6 +213,10 @@ __hpc_gemm_bench --toolchain gcc-13.2 "$@"
       version: '11.8.89',
       summary: 'NVIDIA CUDA Toolkit 11.8 (legacy build)',
       prefix: '/opt/spack/cuda-11.8',
+      spackSpec: 'cuda@11.8.89%gcc@13.2.0 arch=linux-rocky9-x86_64_v4',
+      spackHash: 'b91e3c4',
+      spackVariants: '~allow-unsupported-compilers~dev',
+      spackDeps: ['libxml2@2.10.4/9d1c72a', 'zlib-ng@2.1.6/2e8a41b'],
       prependPath: ['/opt/spack/cuda-11.8/bin'],
       prependLdLibraryPath: ['/opt/spack/cuda-11.8/lib64'],
       setenv: {
@@ -213,6 +246,12 @@ __hpc_vec_bench --cuda-release 11.8 "$@"
 __hpc_gemm_bench --toolchain cuda-11.8 "$@"
 `,
         },
+        {
+          name: 'gpu_train',
+          script: `#!/bin/bash
+__hpc_gpu_train --cuda-release 11.8 "$@"
+`,
+        },
       ],
     },
     {
@@ -220,8 +259,16 @@ __hpc_gemm_bench --toolchain cuda-11.8 "$@"
       family: 'cuda',
       version: '12.8.61',
       default: true,
-      summary: 'NVIDIA CUDA Toolkit 12.8 + vec_bench & WebGPU/Wasm gemm_bench',
+      summary: 'NVIDIA CUDA Toolkit 12.8 + NCCL gpu_train, vec_bench & WebGPU/Wasm gemm_bench',
       prefix: '/opt/spack/cuda-12.8',
+      spackSpec: 'cuda@12.8.61%gcc@13.2.0 arch=linux-rocky9-x86_64_v4',
+      spackHash: 'f4c8a91',
+      spackVariants: '+nccl cuda_arch=80,89 ~allow-unsupported-compilers',
+      spackDeps: [
+        'nccl@2.23.4-1/6e2b90f',
+        'libxml2@2.10.4/9d1c72a',
+        'zlib-ng@2.1.6/2e8a41b',
+      ],
       prependPath: ['/opt/spack/cuda-12.8/bin'],
       prependLdLibraryPath: ['/opt/spack/cuda-12.8/lib64'],
       setenv: {
@@ -252,6 +299,12 @@ __hpc_vec_bench --cuda-release 12.8 "$@"
 __hpc_gemm_bench --toolchain cuda-12.8 "$@"
 `,
         },
+        {
+          name: 'gpu_train',
+          script: `#!/bin/bash
+__hpc_gpu_train --cuda-release 12.8 "$@"
+`,
+        },
       ],
     },
     {
@@ -261,6 +314,14 @@ __hpc_gemm_bench --toolchain cuda-12.8 "$@"
       default: true,
       summary: 'Open MPI 5.0.5 with Slurm PMI2/PMIx launcher support',
       prefix: '/opt/spack/openmpi-5.0',
+      spackSpec: 'openmpi@5.0.5%gcc@13.2.0 arch=linux-rocky9-x86_64_v4',
+      spackHash: 'c3d91e2',
+      spackVariants: '+cuda+pmix fabrics=ucx schedulers=slurm',
+      spackDeps: [
+        'hwloc@2.11.1/4f2a88d',
+        'pmix@5.0.2/1b8c54e',
+        'ucx@1.17.0+cuda/7a5e30c',
+      ],
       prependPath: ['/opt/spack/openmpi-5.0/bin'],
       prependLdLibraryPath: ['/opt/spack/openmpi-5.0/lib'],
       setenv: {

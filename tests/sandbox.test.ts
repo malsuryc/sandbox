@@ -598,6 +598,148 @@ done
   })
 })
 
+describe('Week 02 — Spack -> Lmod prefixes, df/quota storage caps, & multi-rank GPU placement', () => {
+  it('traces Spack /opt/spack prefixes into Lmod module show/load and warns on spack load for batch scripts', async () => {
+    const session = new SandboxSession({ slurmDelaysMs: { pending: 0, run: 0 } })
+
+    const spackFind = await session.run('spack find -p')
+    assert.equal(spackFind.exitCode, 0)
+    assert.match(spackFind.stdout, /cuda@12\.8\.61\s+\/opt\/spack\/cuda-12\.8/)
+    assert.match(spackFind.stdout, /openmpi@5\.0\.5\s+\/opt\/spack\/openmpi-5\.0/)
+
+    const spackInfo = await session.run('spack info cuda')
+    assert.equal(spackInfo.exitCode, 0)
+    assert.match(spackInfo.stdout, /\/opt\/spack\/cuda-12\.8/)
+    assert.match(spackInfo.stdout, /module load cuda\/12\.8/)
+
+    const spackSpec = await session.run('spack spec cuda@12.8')
+    assert.equal(spackSpec.exitCode, 0)
+    assert.match(spackSpec.stdout, /\[\+\]\s+cuda@12\.8\.61%gcc@13\.2\.0.*\+nccl/)
+    assert.match(spackSpec.stdout, /prefix:\s+\/opt\/spack\/cuda-12\.8/)
+    assert.match(spackSpec.stdout, /\^nccl@2\.23/)
+
+    // Read-only binary cache blocks spack install on shared nodes
+    const spackInstall = await session.run('spack install cuda@12.8')
+    assert.equal(spackInstall.exitCode, 1)
+    assert.match(spackInstall.stderr, /read-only/)
+
+    // module show links directly to the same /opt/spack/cuda-12.8 prefix, PATH, and CUDA_HOME
+    const modShow = await session.run('module show cuda/12.8')
+    assert.equal(modShow.exitCode, 0)
+    assert.match(modShow.stdout, /Install Prefix: \/opt\/spack\/cuda-12\.8/)
+    assert.match(modShow.stdout, /Spack Spec: cuda@12\.8\.61/)
+    assert.match(modShow.stdout, /prepend_path\("PATH", "\/opt\/spack\/cuda-12\.8\/bin"\)/)
+    assert.match(modShow.stdout, /setenv\("CUDA_HOME", "\/opt\/spack\/cuda-12\.8"\)/)
+
+    // spack load mutates current shell env AND prints reproducibility note pointing batch scripts to module load
+    const spackLoad = await session.run('spack load cuda@12.8')
+    assert.equal(spackLoad.exitCode, 0)
+    assert.match(spackLoad.stderr, /prefer "module load cuda\/12\.8"/)
+    assert.equal(session.env.CUDA_HOME, '/opt/spack/cuda-12.8')
+    assert.ok((session.env.PATH ?? '').startsWith('/opt/spack/cuda-12.8/bin:'))
+
+    const spackUnload = await session.run('spack unload cuda@12.8')
+    assert.equal(spackUnload.exitCode, 0)
+    assert.equal(session.env.CUDA_HOME, undefined)
+  })
+
+  it('reports byte and inode quotas via df -h and quota -s and contrasts GPU 0 collision + /home EDQUOT vs 1-rank-per-GPU + /scratch', async () => {
+    const session = new SandboxSession({ slurmDelaysMs: { pending: 0, run: 0 } })
+
+    const dfRes = await session.run('df -h')
+    assert.equal(dfRes.exitCode, 0)
+    assert.match(dfRes.stdout, /200G.*49\.4k\s+50\.0k\s+99%\s+\/home\/cadet/)
+    assert.match(dfRes.stdout, /500G.*1\.2k\s+2\.0M\s+1%\s+\/scratch\/cadet/)
+
+    const quotaBefore = await session.run('quota -s')
+    assert.equal(quotaBefore.exitCode, 0)
+    assert.match(quotaBefore.stdout, /\/home\/cadet\s+142G\s+190G\s+200G.*\s+49500\s+50000/)
+    assert.match(quotaBefore.stdout, /\/scratch\/cadet\s+18G\s+480G\s+500G.*\s+1800000\s+2000000/)
+
+    // 1. Misconfigured multi-rank batch job: 4 ranks on --gres=gpu:1 + /home checkpoint dir -> collision + /home EDQUOT
+    await session.writeFile(
+      '/home/cadet/bad_multi.sbatch',
+      `#!/bin/bash
+#SBATCH --job-name=bad-ddp
+#SBATCH --partition=gpu-a30
+#SBATCH --nodes=1
+#SBATCH --ntasks=4
+#SBATCH --cpus-per-task=4
+#SBATCH --gres=gpu:1
+#SBATCH --output=/home/cadet/bad-%j.out
+
+module load cuda/12.8
+srun gpu_train --steps 250 --ckpt-dir /home/cadet/bad_ckpts
+`,
+    )
+    await session.run('sbatch /home/cadet/bad_multi.sbatch')
+    await session.flushJobs()
+
+    const badJob = session.jobs.at(-1)!
+    assert.equal(badJob.state, 'F')
+    assert.equal(badJob.ntasks, 4)
+    assert.equal(badJob.gpusPerNode, 1)
+    const badLog = (await session.readFile(badJob.stdoutPath)) ?? ''
+    assert.match(badLog, /\[WARN: shares GPU-gpu01-00 with rank 0\]/)
+    assert.match(badLog, /Disk quota exceeded[\s\S]*50000 inode hard limit/)
+
+    // quota -s reflects live /home inode exhaustion until partial shards are removed
+    const quotaExceeded = await session.run('quota -s')
+    assert.match(quotaExceeded.stdout, /50000\*\s+49500\s+50000\s+EXCEEDED.*\[QUOTA EXCEEDED\]/)
+
+    await session.run('rm -rf /home/cadet/bad_ckpts /home/cadet/bad-*.out')
+    const quotaCleaned = await session.run('quota -s')
+    assert.doesNotMatch(quotaCleaned.stdout, /QUOTA EXCEEDED/)
+
+    // 2. Fixing /scratch alone while keeping 4 ranks without --gpus-per-task=1 still fails on 4-rank GPU 0 collision
+    await session.run('mkdir -p /scratch/cadet/ddp')
+    const collisionSrun = await session.run(
+      'module load cuda/12.8 && srun -p gpu-a30 --ntasks=4 --gpus-per-node=4 gpu_train --steps 10 --ckpt-dir /scratch/cadet/ddp/c1',
+    )
+    assert.equal(collisionSrun.exitCode, 4)
+    assert.match(collisionSrun.stderr, /GPU placement collision — 4 ranks stacked onto 1 physical GPU/)
+
+    // 3. Clean 1-rank-per-GPU binding (--ntasks=4 --gpus-per-task=1) + /scratch checkpoints + compact /home summary
+    await session.writeFile(
+      '/home/cadet/good_multi.sbatch',
+      `#!/bin/bash
+#SBATCH --job-name=good-ddp
+#SBATCH --partition=gpu-a30
+#SBATCH --nodes=1
+#SBATCH --ntasks=4
+#SBATCH --cpus-per-task=4
+#SBATCH --gpus-per-task=1
+#SBATCH --output=/scratch/cadet/ddp/good-%j.out
+
+module load cuda/12.8
+srun gpu_train --steps 250 --ckpt-dir /scratch/cadet/ddp/ckpts --summary-out /home/cadet/ddp_summary.txt
+`,
+    )
+    await session.run('sbatch /home/cadet/good_multi.sbatch')
+    await session.flushJobs()
+
+    const goodJob = session.jobs.at(-1)!
+    assert.equal(goodJob.state, 'CD')
+    assert.equal(goodJob.exitCode, 0)
+    assert.equal(goodJob.ntasks, 4)
+    assert.equal(goodJob.gpusPerNode, 4)
+    assert.equal(goodJob.gpusPerTask, 1)
+
+    const sacctOut = await session.run('sacct')
+    assert.match(sacctOut.stdout, new RegExp(`${goodJob.id}\\s+good-ddp\\s+gpu-a30\\s+4\\s+4\\s+COMPLETED\\s+0:0`))
+
+    const summary = (await session.readFile('/home/cadet/ddp_summary.txt')) ?? ''
+    assert.match(summary, new RegExp(`job_id=${goodJob.id} host=gpu01`))
+    assert.match(summary, /ranks=4 unique_gpus=4/)
+    assert.match(summary, /gpu_uuids=GPU-gpu01-00,GPU-gpu01-01,GPU-gpu01-02,GPU-gpu01-03/)
+    assert.match(summary, /shards_written=1000/)
+    assert.match(summary, /\[PASS\]/)
+
+    const shardCount = await session.run('ls /scratch/cadet/ddp/ckpts | wc -l')
+    assert.equal(shardCount.stdout.trim(), '1000')
+  })
+})
+
 describe('Package dist-lib invariants', () => {
   it('ships self-contained ESM chunks without bare external imports or .ts specifier leaks in .d.ts', () => {
     const distLibDir = fileURLToPath(new URL('../dist-lib', import.meta.url))

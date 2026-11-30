@@ -29,6 +29,7 @@ export declare function expandSlurmNodelist(raw: string): string[];
 export declare class SlurmScheduler {
     readonly jobs: SlurmJob[];
     private nextJobId;
+    private nextStepSeq;
     private readonly inFlight;
     private readonly timers;
     private readonly cancelledIds;
@@ -39,6 +40,7 @@ export declare class SlurmScheduler {
     private clearJobResources;
     private assignJobResources;
     getJobVisibleGpus(jobId: number, nodeName: string): string;
+    private getTaskVisibleGpus;
     private getNodeUsage;
     getNodeAllocatedMemoryMiB(nodeName: string): number;
     effectiveNodeState(node: NodeSpec): NodeState;

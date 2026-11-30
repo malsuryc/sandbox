@@ -6,6 +6,7 @@ import { createGemmBridgeCommand, type GemmBridgeController } from './gemm-bridg
 import { hpc4Profile } from './hpc4-profile.ts'
 import { BASE_SYSTEM_PATH, createLmodCommand, parseLoadedModules, seedModuleFilesystem } from './lmod.ts'
 import { expandSlurmNodelist, SlurmScheduler } from './slurm.ts'
+import { createSpackCommand } from './spack.ts'
 import { buildRooflinePanel, createStage1Commands } from './stage1-tools.ts'
 import { createSystemCommands } from './system-commands.ts'
 import type {
@@ -65,7 +66,8 @@ const PLAYGROUND_DEFAULT_FILES: Readonly<Record<string, string>> = {
     'You are on login01. Try exploring the simulated cluster:',
     '  sinfo                                  # View partitions (gpu-a30, gpu-4090d, cpu)',
     '  lscpu                                  # Check sockets, NUMA nodes, and L1d/L2/L3 caches',
-    '  module avail                           # Inspect pre-installed Spack modules',
+    '  spack find -p && module show cuda/12.8 # Trace /opt/spack builds -> Lmod PATH & CUDA_HOME',
+    '  df -h && quota -s                      # Compare /home inode caps vs /scratch parallel storage',
     '  sbatch examples/gpu_probe.sbatch       # Submit a batch job to gpu-a30',
     '  sbatch examples/gemm_roofline.sbatch   # Sweep real Wasm SIMD128 GEMM kernels onto Roofline',
     '  srun -p gpu-a30 -G 1 --pty /bin/bash   # Open an interactive shell on gpu01!',
@@ -108,6 +110,7 @@ const PLAYGROUND_DEFAULT_FILES: Readonly<Record<string, string>> = {
 const COMMON_COMPLETION_COMMANDS = [
   'module',
   'ml',
+  'spack',
   'sinfo',
   'sbatch',
   'squeue',
@@ -120,6 +123,7 @@ const COMMON_COMPLETION_COMMANDS = [
   'vim',
   'vi',
   'nvidia-smi',
+  'gpu_train',
   'numactl',
   'perf',
   'stream',
@@ -127,6 +131,8 @@ const COMMON_COMPLETION_COMMANDS = [
   'gemm_bench',
   'lscpu',
   'free',
+  'df',
+  'quota',
   'hostname',
   'tldr',
   'ls',
@@ -415,6 +421,7 @@ export class SandboxSession {
     }
 
     const lmodCmd = createLmodCommand(this.profile)
+    const spackCmd = createSpackCommand(this.profile)
     const sysCmds = createSystemCommands(this.profile, {
       fs: this.fs,
       processes: this.processes,
@@ -614,6 +621,7 @@ export class SandboxSession {
       env: baseEnv,
       customCommands: [
         lmodCmd,
+        spackCmd,
         ...sysCmds,
         ...slurmCmds,
         ...stage1Suite.commands,
@@ -1038,6 +1046,18 @@ export class SandboxSession {
         return pool.map(id => `-${id}`).filter(id => id.startsWith(current))
       }
       return this.profile.modules.map(m => m.id).filter(id => id.startsWith(current))
+    }
+    if (first === 'spack' && tokens.length === 2) {
+      return ['find', 'info', 'spec', 'load', 'unload', 'help'].filter(s => s.startsWith(current))
+    }
+    if (first === 'spack' && tokens.length >= 3) {
+      if (second === 'find' && current.startsWith('-')) {
+        return ['-p', '-l', '-v', '-d', '-lp', '--paths', '--loaded'].filter(f => f.startsWith(current))
+      }
+      const spackNames = [
+        ...new Set(this.profile.modules.flatMap(m => [m.id.split('/')[0]!, `${m.id.split('/')[0]}@${m.version}`])),
+      ]
+      return spackNames.filter(n => n.startsWith(current))
     }
     if (first === 'ssh' && tokens.length === 2) {
       return this.profile.nodes.map(n => n.name).filter(n => n.startsWith(current))

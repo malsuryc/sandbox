@@ -44,6 +44,10 @@ export interface ModuleSpec {
   readonly default?: boolean
   readonly summary: string
   readonly prefix: string
+  readonly spackSpec?: string
+  readonly spackHash?: string
+  readonly spackVariants?: string
+  readonly spackDeps?: readonly string[]
   readonly prependPath?: readonly string[]
   readonly prependLdLibraryPath?: readonly string[]
   readonly setenv?: Readonly<Record<string, string>>
@@ -56,6 +60,14 @@ export interface MountSpec {
   readonly label: string
   readonly quotaSummary: string
   readonly retentionSummary: string
+  readonly filesystem?: string
+  readonly sizeGiB?: number
+  readonly softQuotaGiB?: number
+  readonly baseUsedGiB?: number
+  readonly baseUsedInodes?: number
+  readonly inodeSoftLimit?: number
+  readonly inodeHardLimit?: number
+  readonly readOnly?: boolean
 }
 
 export interface ProcessSpec {
@@ -88,8 +100,11 @@ export interface SlurmJob {
   readonly user: string
   readonly partition: string
   readonly nodes: number
+  readonly ntasks?: number
+  readonly ntasksPerNode?: number
   readonly cpusPerTask: number
   readonly gpusPerNode: number
+  readonly gpusPerTask?: number
   readonly memoryMiB: number
   readonly timeLimit: string
   readonly scriptPath: string

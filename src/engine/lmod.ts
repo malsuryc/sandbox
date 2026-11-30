@@ -43,17 +43,44 @@ ml() {
 logout() {
   exit "\${1:-0}"
 }
+
+spack() {
+  case "\${1:-help}" in
+    load|unload)
+      local __spack_arg
+      for __spack_arg in "$@"; do
+        if [ "$__spack_arg" = "--sh" ] || [ "$__spack_arg" = "-h" ] || [ "$__spack_arg" = "--help" ]; then
+          __spack_eval "$@"
+          return $?
+        fi
+      done
+      local __spack_eval_script
+      __spack_eval_script="$(__spack_eval "$@")" || return $?
+      eval "$__spack_eval_script"
+      ;;
+    *)
+      __spack_eval "$@"
+      ;;
+  esac
+}
 `
 
 function renderLuaModulefile(spec: ModuleSpec): string {
+  const pkgName = spec.id.split('/')[0] ?? spec.family
   const lines = [
     `-- -*- lua -*-`,
-    `-- Modulefile for ${spec.id}`,
+    `-- Modulefile for ${spec.id} (generated from Spack upstream /opt/spack)`,
+    `-- Spack prefix: ${spec.prefix}`,
     `help([[${spec.summary}]])`,
-    `whatis("Name: ${spec.family}")`,
+    `whatis("Name: ${pkgName}")`,
     `whatis("Version: ${spec.version}")`,
-    `family("${spec.family}")`,
+    `whatis("Install Prefix: ${spec.prefix}")`,
   ]
+  if (spec.spackSpec) {
+    const hashTag = spec.spackHash ? ` /${spec.spackHash}` : ''
+    lines.push(`whatis("Spack Spec: ${spec.spackSpec}${hashTag}")`)
+  }
+  lines.push(`family("${spec.family}")`)
   for (const p of spec.prependPath ?? []) lines.push(`prepend_path("PATH", "${p}")`)
   for (const p of spec.prependLdLibraryPath ?? []) lines.push(`prepend_path("LD_LIBRARY_PATH", "${p}")`)
   lines.push(`prepend_path("CMAKE_PREFIX_PATH", "${spec.prefix}")`)
@@ -80,7 +107,7 @@ export async function seedModuleFilesystem(fs: InMemoryFs, profile: ClusterProfi
   }
 }
 
-function resolveModuleSpec(profile: ClusterProfile, query: string): ModuleSpec | undefined {
+export function resolveModuleSpec(profile: ClusterProfile, query: string): ModuleSpec | undefined {
   const exact = profile.modules.find(m => m.id === query)
   if (exact) return exact
   const matchingPrefix = profile.modules.filter(m => m.id.split('/')[0] === query || m.family === query)
@@ -116,7 +143,7 @@ function applyLoadQuery(
   return { ok: true }
 }
 
-function computeEnvironmentTransition(
+export function computeEnvironmentTransition(
   profile: ClusterProfile,
   currentEnv: ReadonlyMap<string, string>,
   nextModuleIds: readonly string[],

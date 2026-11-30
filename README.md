@@ -1,6 +1,6 @@
 # `@malsuryc/sandbox`
 
-Zero-backend HPC cluster & micro-kernel sandbox (**Engine A**: `just-bash` + **Slurm** + **Lmod** + `/home` & `/scratch` + `srun --pty` + `vim`/`nano` + **`numactl` / `perf stat` / `stream` / `stencil` / `gemm_bench`** & live **Roofline SVG** inspector; **Engine B**: freestanding `wasm32+simd128` Worker + WebGPU `WGSL` Compute Kernel Arena) designed for static sites and zero-config embedding into `hkust-asc/hub`.
+Zero-backend HPC cluster & micro-kernel sandbox (**Engine A**: `just-bash` + **Slurm** (`-n`/`--ntasks`, `--gpus-per-task`) + **Spack** (`spack find -p`/`info`/`spec`) + **Lmod** (`module show`/`load`) + `/home` & `/scratch` (`df -h`, `quota -s`, `gpu_train`) + `srun --pty` + `vim`/`nano` + **`numactl` / `perf stat` / `stream` / `stencil` / `gemm_bench`** & live **Roofline SVG** inspector; **Engine B**: freestanding `wasm32+simd128` Worker + WebGPU `WGSL` Compute Kernel Arena) designed for static sites and zero-config embedding into `hkust-asc/hub`.
 
 ## Package Entrypoints
 

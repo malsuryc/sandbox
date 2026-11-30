@@ -33,10 +33,15 @@ interface ParsedBatchRequest {
   partition?: string
   explicitPartition?: boolean
   nodes: number
+  explicitNodes?: boolean
+  ntasks?: number
+  ntasksPerNode?: number
   cpusPerTask: number
   explicitCpusPerTask?: boolean
   gpusPerNode: number
   explicitGpus?: boolean
+  gpusPerTask?: number
+  gpuBind?: string
   memoryMiB?: number
   timeLimit: string
   jobName?: string
@@ -45,6 +50,63 @@ interface ParsedBatchRequest {
   chdir?: string
   cpuBind?: string
   exportAll: boolean
+}
+
+interface ResolvedTaskGpuCounts {
+  readonly nodes: number
+  readonly ntasks: number
+  readonly ntasksPerNode: number
+  readonly cpusPerNode: number
+  readonly gpusPerNode: number
+  readonly gpusPerTask?: number
+}
+
+function parseGpusPerTaskValue(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const parts = trimmed.split(':')
+  const tail = parts.at(-1)!
+  const n = Number.parseInt(tail, 10)
+  return Number.isFinite(n) && n >= 0 ? n : null
+}
+
+function resolveTaskAndGpuCounts(
+  req: ParsedBatchRequest,
+): ResolvedTaskGpuCounts | { readonly error: string } {
+  let nodes = req.nodes
+  if (req.ntasks !== undefined && req.ntasksPerNode !== undefined) {
+    if (!req.explicitNodes) {
+      nodes = Math.max(1, Math.ceil(req.ntasks / req.ntasksPerNode))
+    } else if (req.ntasks > req.ntasksPerNode * nodes) {
+      return {
+        error: `Requested --ntasks=${req.ntasks} exceeds --nodes=${nodes} * --ntasks-per-node=${req.ntasksPerNode}`,
+      }
+    }
+  }
+  const ntasks =
+    req.ntasks ?? (req.ntasksPerNode !== undefined ? req.ntasksPerNode * nodes : nodes)
+  const ntasksPerNode = req.ntasksPerNode ?? Math.max(1, Math.ceil(ntasks / nodes))
+  const cpusPerNode = ntasksPerNode * req.cpusPerTask
+
+  let gpusPerNode = req.gpusPerNode
+  if (req.gpusPerTask !== undefined && req.gpusPerTask > 0) {
+    const neededPerNode = ntasksPerNode * req.gpusPerTask
+    if (req.explicitGpus && req.gpusPerNode < neededPerNode) {
+      return {
+        error: `Conflicting GPU specification: --ntasks-per-node=${ntasksPerNode} with --gpus-per-task=${req.gpusPerTask} requires ${neededPerNode} GPUs/node, but ${req.gpusPerNode} GPU(s)/node was requested`,
+      }
+    }
+    gpusPerNode = req.explicitGpus ? Math.max(req.gpusPerNode, neededPerNode) : neededPerNode
+  }
+
+  return {
+    nodes,
+    ntasks,
+    ntasksPerNode,
+    cpusPerNode,
+    gpusPerNode,
+    gpusPerTask: req.gpusPerTask,
+  }
 }
 
 function parseMemoryMiB(raw: string): number | null {
@@ -89,10 +151,28 @@ function applyFlags(tokens: readonly string[], target: ParsedBatchRequest): { re
       const v = Number.parseInt(next() ?? '', 10)
       if (!Number.isFinite(v) || v < 1) return { rest, error: 'invalid --nodes count' }
       target.nodes = v
+      target.explicitNodes = true
     } else if (t.startsWith('--nodes=')) {
       const v = Number.parseInt(t.slice('--nodes='.length), 10)
       if (!Number.isFinite(v) || v < 1) return { rest, error: 'invalid --nodes count' }
       target.nodes = v
+      target.explicitNodes = true
+    } else if (t === '-n' || t === '--ntasks') {
+      const v = Number.parseInt(next() ?? '', 10)
+      if (!Number.isFinite(v) || v < 1) return { rest, error: 'invalid --ntasks count' }
+      target.ntasks = v
+    } else if (t.startsWith('--ntasks=')) {
+      const v = Number.parseInt(t.slice('--ntasks='.length), 10)
+      if (!Number.isFinite(v) || v < 1) return { rest, error: 'invalid --ntasks count' }
+      target.ntasks = v
+    } else if (t === '--ntasks-per-node') {
+      const v = Number.parseInt(next() ?? '', 10)
+      if (!Number.isFinite(v) || v < 1) return { rest, error: 'invalid --ntasks-per-node count' }
+      target.ntasksPerNode = v
+    } else if (t.startsWith('--ntasks-per-node=')) {
+      const v = Number.parseInt(t.slice('--ntasks-per-node='.length), 10)
+      if (!Number.isFinite(v) || v < 1) return { rest, error: 'invalid --ntasks-per-node count' }
+      target.ntasksPerNode = v
     } else if (t === '-c' || t === '--cpus-per-task') {
       const v = Number.parseInt(next() ?? '', 10)
       if (!Number.isFinite(v) || v < 1) return { rest, error: 'invalid --cpus-per-task count' }
@@ -128,6 +208,20 @@ function applyFlags(tokens: readonly string[], target: ParsedBatchRequest): { re
       if (g === null) return { rest, error: 'unsupported --gres specification' }
       target.gpusPerNode = g
       target.explicitGpus = true
+    } else if (t === '--gpus-per-task') {
+      const g = parseGpusPerTaskValue(next() ?? '')
+      if (g === null) return { rest, error: 'invalid --gpus-per-task count' }
+      target.gpusPerTask = g
+    } else if (t.startsWith('--gpus-per-task=')) {
+      const g = parseGpusPerTaskValue(t.slice('--gpus-per-task='.length))
+      if (g === null) return { rest, error: 'invalid --gpus-per-task count' }
+      target.gpusPerTask = g
+    } else if (t === '--gpu-bind') {
+      const v = next()
+      if (!v) return { rest, error: '--gpu-bind requires a policy' }
+      target.gpuBind = v
+    } else if (t.startsWith('--gpu-bind=')) {
+      target.gpuBind = t.slice('--gpu-bind='.length)
     } else if (t === '--mem') {
       const m = parseMemoryMiB(next() ?? '')
       if (m === null) return { rest, error: 'invalid --mem specification' }
@@ -314,6 +408,7 @@ export function expandSlurmNodelist(raw: string): string[] {
 export class SlurmScheduler {
   readonly jobs: SlurmJob[] = []
   private nextJobId: number
+  private nextStepSeq = 0
   private readonly inFlight = new Set<Promise<void>>()
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
   private readonly cancelledIds = new Set<number>()
@@ -373,6 +468,20 @@ export class SlurmScheduler {
     return Array.from({ length: job.gpusPerNode }, (_, idx) => String(idx)).join(',')
   }
 
+  private getTaskVisibleGpus(
+    jobId: number,
+    nodeName: string,
+    localId: number,
+    gpusPerTask: number | undefined,
+  ): string {
+    const allRaw = this.getJobVisibleGpus(jobId, nodeName)
+    if (!allRaw) return ''
+    if (gpusPerTask === undefined || gpusPerTask <= 0) return allRaw
+    const indices = allRaw.split(',').filter(Boolean)
+    const slice = indices.slice(localId * gpusPerTask, (localId + 1) * gpusPerTask)
+    return slice.length ? slice.join(',') : (indices[0] ?? '')
+  }
+
   private getNodeUsage(nodeName: string, excludeJobId?: number): NodeLiveUsage {
     let runningJobs = 0
     let cpus = 0
@@ -383,7 +492,7 @@ export class SlurmScheduler {
       if (excludeJobId !== undefined && job.id === excludeJobId) continue
       if (!expandSlurmNodelist(job.nodelist).includes(nodeName)) continue
       runningJobs += 1
-      cpus += job.cpusPerTask
+      cpus += (job.ntasksPerNode ?? 1) * job.cpusPerTask
       gpus += job.gpusPerNode
       memoryMiB += job.memoryMiB
     }
@@ -418,11 +527,13 @@ export class SlurmScheduler {
   private resolveAllocation(
     partitionName: string,
     nodesCount: number,
-    cpusPerTask: number,
+    cpusPerNode: number,
     gpusPerNode: number,
     memoryMiB?: number,
     requireImmediateCapacity = false,
     excludeJobId?: number,
+    cpusPerTaskLabel?: number,
+    ntasksPerNodeLabel?: number,
   ): { partition: PartitionSpec; nodes: NodeSpec[]; memMiB: number } | { error: string } {
     const partition = this.opts.profile.partitions.find(p => p.name === partitionName)
     if (!partition) {
@@ -448,11 +559,15 @@ export class SlurmScheduler {
       }
     }
 
-    const cpuCapable = candidateNodes.filter(n => cpusPerTask <= n.sockets * n.coresPerSocket)
+    const cpuCapable = candidateNodes.filter(n => cpusPerNode <= n.sockets * n.coresPerSocket)
     if (cpuCapable.length < nodesCount) {
       const maxCpus = refNode.sockets * refNode.coresPerSocket
+      const detail =
+        ntasksPerNodeLabel && ntasksPerNodeLabel > 1 && cpusPerTaskLabel
+          ? `Requested ${ntasksPerNodeLabel} tasks/node * ${cpusPerTaskLabel} CPUs/task (${cpusPerNode} CPUs)`
+          : `Requested --cpus-per-task=${cpusPerNode}`
       return {
-        error: `Requested --cpus-per-task=${cpusPerTask} exceeds ${refNode.name} capacity (${maxCpus} CPUs)`,
+        error: `${detail} exceeds ${refNode.name} capacity (${maxCpus} CPUs)`,
       }
     }
 
@@ -482,7 +597,7 @@ export class SlurmScheduler {
       const freeGpus = (n.gpu?.count ?? 0) - usage.gpus
       const reqMem = memoryMiB ?? Math.min(16384, n.memoryMiB)
       const freeMem = n.memoryMiB - usage.memoryMiB
-      return freeCpus >= cpusPerTask && freeGpus >= gpusPerNode && freeMem >= reqMem
+      return freeCpus >= cpusPerNode && freeGpus >= gpusPerNode && freeMem >= reqMem
     })
 
     availableNow.sort((a, b) => {
@@ -562,10 +677,13 @@ export class SlurmScheduler {
       const liveAlloc = this.resolveAllocation(
         job.partition,
         job.nodes,
-        job.cpusPerTask,
+        (job.ntasksPerNode ?? 1) * job.cpusPerTask,
         job.gpusPerNode,
         job.memoryMiB,
         false,
+        undefined,
+        job.cpusPerTask,
+        job.ntasksPerNode,
       )
       const allocNodes =
         'error' in liveAlloc
@@ -595,6 +713,8 @@ export class SlurmScheduler {
       this.opts.onStateChange?.()
 
       const visibleGpus = this.getJobVisibleGpus(job.id, primaryNode)
+      const ntasks = job.ntasks ?? 1
+      const ntasksPerNode = job.ntasksPerNode ?? 1
       const baseEnv: Record<string, string> = {
         HOME: this.opts.profile.homeDir,
         USER: this.opts.profile.user,
@@ -612,11 +732,20 @@ export class SlurmScheduler {
         SLURM_JOB_NODELIST: job.nodelist,
         SLURM_NODELIST: job.nodelist,
         SLURM_NNODES: String(job.nodes),
+        SLURM_NTASKS: String(ntasks),
+        SLURM_NPROCS: String(ntasks),
+        SLURM_NTASKS_PER_NODE: String(ntasksPerNode),
+        SLURM_PROCID: '0',
+        SLURM_LOCALID: '0',
+        SLURM_NODEID: '0',
         SLURM_CPUS_PER_TASK: String(job.cpusPerTask),
         SLURM_MEM_PER_NODE: String(job.memoryMiB),
         SLURM_SUBMIT_DIR: job.workDir,
         SLURM_GPUS_ON_NODE: String(job.gpusPerNode),
         CUDA_VISIBLE_DEVICES: visibleGpus,
+      }
+      if (job.gpusPerTask !== undefined) {
+        baseEnv.SLURM_GPUS_PER_TASK = String(job.gpusPerTask)
       }
 
       if (exportAll) {
@@ -667,7 +796,10 @@ export class SlurmScheduler {
 
       job.exitCode = result.exitCode
       job.elapsedSeconds = Math.max(1, Math.round((pendingMs + runMs) / 1000) || 2)
-      job.loadedModulesAtFinish = parseLoadedModules(result.env)
+      const batchLoaded = parseLoadedModules(result.env)
+      if (batchLoaded.length || !job.loadedModulesAtFinish?.length) {
+        job.loadedModulesAtFinish = batchLoaded
+      }
       job.state = result.exitCode === 0 ? 'CD' : 'F'
       job.reason = result.exitCode === 0 ? 'None' : 'NonZeroExitCode'
       this.opts.onStateChange?.()
@@ -814,10 +946,10 @@ export class SlurmScheduler {
         CA: 'CANCELLED',
       }
       const lines = [
-        'JobID           JobName  Partition  AllocGPUS      State ExitCode',
-        '------------ ---------- ---------- ---------- ---------- --------',
+        'JobID           JobName  Partition  NTasks  AllocGPUS      State ExitCode',
+        '------------ ---------- ---------- ------- ---------- ---------- --------',
         ...this.jobs.map(j =>
-          `${String(j.id).padEnd(12)} ${j.name.slice(0, 10).padEnd(10)} ${j.partition.padEnd(10)} ${String(j.gpusPerNode * j.nodes).padStart(10)} ${stateName[j.state].padEnd(10)} ${`${j.exitCode}:0`.padStart(8)}`,
+          `${String(j.id).padEnd(12)} ${j.name.slice(0, 10).padEnd(10)} ${j.partition.padEnd(10)} ${String(j.ntasks ?? 1).padStart(7)} ${String(j.gpusPerNode * j.nodes).padStart(10)} ${stateName[j.state].padEnd(10)} ${`${j.exitCode}:0`.padStart(8)}`,
         ),
         '',
       ]
@@ -875,7 +1007,8 @@ export class SlurmScheduler {
           `JobId=${j.id} JobName=${j.name}`,
           `   UserId=${j.user}(1000) JobState=${j.state} Reason=${j.reason}`,
           `   Partition=${j.partition} NodeList=${j.nodelist}`,
-          `   NumNodes=${j.nodes} NumCPUs=${j.cpusPerTask} TresPerNode=${j.gpusPerNode > 0 ? `gres:gpu:${j.gpusPerNode}` : 'cpu'}`,
+          `   NumNodes=${j.nodes} NumTasks=${j.ntasks ?? 1} NumCPUs=${(j.ntasksPerNode ?? 1) * j.cpusPerTask * j.nodes} CPUs/Task=${j.cpusPerTask}`,
+          `   TresPerNode=${j.gpusPerNode > 0 ? `gres:gpu:${j.gpusPerNode}` : 'cpu'}${j.gpusPerTask ? ` TresPerTask=gres:gpu:${j.gpusPerTask}` : ''}`,
           `   WorkDir=${j.workDir}`,
           `   Command=${j.scriptPath}`,
           `   StdOut=${j.stdoutPath}`,
@@ -959,14 +1092,18 @@ export class SlurmScheduler {
           stdout: [
             'Usage: sbatch [options] <script.sh> [script-args...]',
             'Common options:',
-            '  -p, --partition=<name>       Target partition (default: gpu-a30)',
-            '  --gpus-per-node=<count>      GPUs requested per node',
-            '  -c, --cpus-per-task=<count>  CPUs per task (default: 1)',
-            '  --mem=<MB|GB>                Memory limit (e.g. 16G)',
-            '  -t, --time=<HH:MM:SS>        Walltime limit',
-            '  -J, --job-name=<name>        Job label in queue',
-            '  -o, --output=<path>          Stdout file (%j = jobid, %x = name)',
-            '  -e, --error=<path>           Stderr file (defaults to --output)',
+            '  -p, --partition=<name>         Target partition (default: gpu-a30)',
+            '  -N, --nodes=<count>            Compute nodes requested (default: 1)',
+            '  -n, --ntasks=<count>           Total Slurm tasks / ranks (default: 1)',
+            '  --ntasks-per-node=<count>      Tasks launched per node',
+            '  -c, --cpus-per-task=<count>    CPUs per task (default: 1)',
+            '  --gpus-per-node=<count>        GPUs requested per node',
+            '  --gpus-per-task=<count>        GPUs isolated per task (sets per-rank CUDA_VISIBLE_DEVICES)',
+            '  --mem=<MB|GB>                  Memory limit (e.g. 16G)',
+            '  -t, --time=<HH:MM:SS>          Walltime limit',
+            '  -J, --job-name=<name>          Job label in queue',
+            '  -o, --output=<path>            Stdout file (%j = jobid, %x = name)',
+            '  -e, --error=<path>             Stderr file (defaults to --output)',
             '',
           ].join('\n'),
           stderr: '',
@@ -1029,13 +1166,26 @@ export class SlurmScheduler {
       }
       applyFlags(args, merged)
 
+      const resolvedCounts = resolveTaskAndGpuCounts(merged)
+      if ('error' in resolvedCounts) {
+        return {
+          stdout: '',
+          stderr: `sbatch: error: Batch job submission failed: ${resolvedCounts.error}\n`,
+          exitCode: 1,
+        }
+      }
+
       const partitionName = merged.partition ?? this.defaultPartition().name
       const alloc = this.resolveAllocation(
         partitionName,
-        merged.nodes,
-        merged.cpusPerTask,
-        merged.gpusPerNode,
+        resolvedCounts.nodes,
+        resolvedCounts.cpusPerNode,
+        resolvedCounts.gpusPerNode,
         merged.memoryMiB,
+        false,
+        undefined,
+        merged.cpusPerTask,
+        resolvedCounts.ntasksPerNode,
       )
       if ('error' in alloc) {
         return {
@@ -1074,9 +1224,12 @@ export class SlurmScheduler {
         name: jobName,
         user: this.opts.profile.user,
         partition: alloc.partition.name,
-        nodes: merged.nodes,
+        nodes: resolvedCounts.nodes,
+        ntasks: resolvedCounts.ntasks,
+        ntasksPerNode: resolvedCounts.ntasksPerNode,
         cpusPerTask: merged.cpusPerTask,
-        gpusPerNode: merged.gpusPerNode,
+        gpusPerNode: resolvedCounts.gpusPerNode,
+        gpusPerTask: resolvedCounts.gpusPerTask,
         memoryMiB: alloc.memMiB,
         timeLimit: merged.timeLimit,
         scriptPath,
@@ -1121,8 +1274,17 @@ export class SlurmScheduler {
         return {
           stdout: [
             'Usage: srun [options] <command> [args...]',
+            'Common options:',
+            '  -p, --partition=<name>         Target partition (default: gpu-a30)',
+            '  -N, --nodes=<count>            Compute nodes requested',
+            '  -n, --ntasks=<count>           Total tasks / ranks to launch',
+            '  --ntasks-per-node=<count>      Tasks launched per node',
+            '  -c, --cpus-per-task=<count>    CPUs per task',
+            '  -G, --gpus-per-node=<count>    GPUs per node',
+            '  --gpus-per-task=<count>        GPUs isolated per task (per-rank CUDA_VISIBLE_DEVICES)',
             'Examples:',
             '  srun --partition=gpu-a30 --gpus-per-node=1 nvidia-smi',
+            '  srun --partition=gpu-a30 --ntasks=4 --gpus-per-task=1 gpu_train --ckpt-dir /scratch/cadet/ckpt',
             '  srun --partition=gpu-a30 --gpus-per-node=1 --pty /bin/bash',
             '',
           ].join('\n'),
@@ -1147,24 +1309,220 @@ export class SlurmScheduler {
         return { stdout: '', stderr: 'srun: error: Missing command to execute on compute node\n', exitCode: 1 }
       }
 
+      const isInlineShell =
+        (parsed.rest[0] === 'bash' ||
+          parsed.rest[0] === '/bin/bash' ||
+          parsed.rest[0] === 'sh' ||
+          parsed.rest[0] === '/bin/sh') &&
+        parsed.rest[1] === '-c' &&
+        typeof parsed.rest[2] === 'string'
+      const quotedCmd = parsed.rest.map(t => `'${t.replace(/'/g, `'\\''`)}'`).join(' ')
+      const scriptBody = isInlineShell ? parsed.rest[2]! : quotedCmd
+      const scriptArgs = isInlineShell ? parsed.rest.slice(4) : []
+
+      const executeStepTasks = async (params: {
+        readonly jobId: number
+        readonly partitionName: string
+        readonly allocNodes: readonly NodeSpec[]
+        readonly counts: ResolvedTaskGpuCounts
+        readonly cpusPerTask: number
+        readonly workDir: string
+      }): Promise<{ stdout: string; stderr: string; exitCode: number; loadedModules: string[] }> => {
+        const stepId = String(this.nextStepSeq++)
+        const nodelist = formatSlurmNodelist(params.allocNodes.map(n => n.name))
+        const baseStepEnv: Record<string, string> = {}
+        if (req.exportAll) {
+          for (const [k, v] of ctx.env.entries()) {
+            if (k !== '?') baseStepEnv[k] = v
+          }
+        } else {
+          baseStepEnv.HOME = this.opts.profile.homeDir
+          baseStepEnv.USER = this.opts.profile.user
+          baseStepEnv.LOGNAME = this.opts.profile.user
+          baseStepEnv.SHELL = '/bin/bash'
+          baseStepEnv.PATH = BASE_SYSTEM_PATH
+          baseStepEnv.SCRATCH = this.opts.profile.scratchDir
+        }
+
+        let combinedStdout = ''
+        let combinedStderr = ''
+        let finalExitCode = 0
+        let loadedMods: string[] = []
+
+        for (let r = 0; r < params.counts.ntasks; r++) {
+          const nodeIdx = Math.min(
+            params.allocNodes.length - 1,
+            Math.floor(r / params.counts.ntasksPerNode),
+          )
+          const localId = r % params.counts.ntasksPerNode
+          const taskNode = params.allocNodes[nodeIdx]!.name
+          const taskGpus = this.getTaskVisibleGpus(
+            params.jobId,
+            taskNode,
+            localId,
+            params.counts.gpusPerTask,
+          )
+          const taskEnv: Record<string, string> = {
+            ...baseStepEnv,
+            HOSTNAME: taskNode,
+            PWD: params.workDir,
+            SLURM_CLUSTER_NAME: this.opts.profile.id,
+            SLURM_JOB_ID: String(params.jobId),
+            SLURM_JOBID: String(params.jobId),
+            SLURM_STEP_ID: stepId,
+            SLURM_JOB_PARTITION: params.partitionName,
+            SLURM_JOB_NODELIST: nodelist,
+            SLURM_NODELIST: nodelist,
+            SLURM_NNODES: String(params.counts.nodes),
+            SLURM_NTASKS: String(params.counts.ntasks),
+            SLURM_NPROCS: String(params.counts.ntasks),
+            SLURM_NTASKS_PER_NODE: String(params.counts.ntasksPerNode),
+            SLURM_PROCID: String(r),
+            SLURM_LOCALID: String(localId),
+            SLURM_NODEID: String(nodeIdx),
+            SLURM_CPUS_PER_TASK: String(params.cpusPerTask),
+            SLURM_GPUS_ON_NODE: String(params.counts.gpusPerNode),
+            CUDA_VISIBLE_DEVICES: taskGpus,
+          }
+          if (params.counts.gpusPerTask !== undefined) {
+            taskEnv.SLURM_GPUS_PER_TASK = String(params.counts.gpusPerTask)
+          } else {
+            delete taskEnv.SLURM_GPUS_PER_TASK
+          }
+          if (req.cpuBind) taskEnv.SLURM_CPU_BIND = req.cpuBind
+          if (req.gpuBind) taskEnv.SLURM_GPU_BIND = req.gpuBind
+
+          const res = await this.opts.executeOnCompute({
+            scriptBody,
+            scriptArgs,
+            cwd: params.workDir,
+            env: taskEnv,
+          })
+          combinedStdout += res.stdout
+          combinedStderr += res.stderr
+          loadedMods = parseLoadedModules(res.env)
+
+          if (res.exitCode !== 0) {
+            finalExitCode = res.exitCode
+            if (params.counts.ntasks > 1) {
+              combinedStderr += `srun: error: ${taskNode}: task ${r}: Exited with exit code ${res.exitCode}\n`
+            }
+            break
+          }
+        }
+
+        return {
+          stdout: combinedStdout,
+          stderr: combinedStderr,
+          exitCode: finalExitCode,
+          loadedModules: loadedMods,
+        }
+      }
+
       const parentJobIdRaw = Number.parseInt(ctx.env.get('SLURM_JOB_ID') ?? '', 10)
-      const parentJob =
+      const parentBatchJob =
+        !wantsPty && Number.isFinite(parentJobIdRaw)
+          ? this.jobs.find(
+              j =>
+                j.id === parentJobIdRaw &&
+                j.state === 'R' &&
+                j.stdoutPath !== '(interactive pty)' &&
+                j.stdoutPath !== '(srun)',
+            )
+          : undefined
+
+      if (parentBatchJob) {
+        if (req.explicitPartition && req.partition !== parentBatchJob.partition) {
+          return {
+            stdout: '',
+            stderr: `srun: error: Unable to create step for job ${parentBatchJob.id}: Requested partition "${req.partition}" does not match allocation "${parentBatchJob.partition}"\n`,
+            exitCode: 1,
+          }
+        }
+        if (!req.explicitNodes) req.nodes = parentBatchJob.nodes
+        if (req.ntasks === undefined && req.ntasksPerNode === undefined) {
+          req.ntasks = parentBatchJob.ntasks ?? 1
+          req.ntasksPerNode = parentBatchJob.ntasksPerNode ?? 1
+        }
+        if (!req.explicitCpusPerTask) req.cpusPerTask = parentBatchJob.cpusPerTask
+        if (req.gpusPerTask === undefined) req.gpusPerTask = parentBatchJob.gpusPerTask
+        if (!req.explicitGpus && req.gpusPerTask === undefined) {
+          req.gpusPerNode = parentBatchJob.gpusPerNode
+        }
+
+        const stepCounts = resolveTaskAndGpuCounts(req)
+        if ('error' in stepCounts) {
+          return { stdout: '', stderr: `srun: error: ${stepCounts.error}\n`, exitCode: 1 }
+        }
+        if (stepCounts.nodes > parentBatchJob.nodes) {
+          return {
+            stdout: '',
+            stderr: `srun: error: Unable to create step for job ${parentBatchJob.id}: Step requested ${stepCounts.nodes} nodes, but job allocation has ${parentBatchJob.nodes}\n`,
+            exitCode: 1,
+          }
+        }
+        if (stepCounts.gpusPerNode > parentBatchJob.gpusPerNode) {
+          return {
+            stdout: '',
+            stderr: `srun: error: Unable to create step for job ${parentBatchJob.id}: Step requires ${stepCounts.gpusPerNode} GPUs/node, but job allocation only reserved ${parentBatchJob.gpusPerNode} GPU(s)/node\n`,
+            exitCode: 1,
+          }
+        }
+        const batchNodes = expandSlurmNodelist(parentBatchJob.nodelist)
+          .slice(0, stepCounts.nodes)
+          .map(name => this.opts.profile.nodes.find(n => n.name === name))
+          .filter((n): n is NodeSpec => Boolean(n))
+        const refNode = batchNodes[0]
+        if (refNode && stepCounts.cpusPerNode > refNode.sockets * refNode.coresPerSocket) {
+          return {
+            stdout: '',
+            stderr: `srun: error: Requested ${stepCounts.cpusPerNode} CPUs/node exceeds ${refNode.name} capacity (${refNode.sockets * refNode.coresPerSocket} CPUs)\n`,
+            exitCode: 1,
+          }
+        }
+        const workDir = req.chdir ? this.opts.fs.resolvePath(ctx.cwd, req.chdir) : ctx.cwd
+        const stepRes = await executeStepTasks({
+          jobId: parentBatchJob.id,
+          partitionName: parentBatchJob.partition,
+          allocNodes: batchNodes,
+          counts: stepCounts,
+          cpusPerTask: req.cpusPerTask,
+          workDir,
+        })
+        if (stepRes.loadedModules.length) {
+          parentBatchJob.loadedModulesAtFinish = stepRes.loadedModules
+        }
+        return {
+          stdout: stepRes.stdout,
+          stderr: stepRes.stderr,
+          exitCode: stepRes.exitCode,
+        }
+      }
+
+      const interactiveParentJob =
         !wantsPty && !req.explicitPartition && !req.explicitGpus && Number.isFinite(parentJobIdRaw)
           ? this.jobs.find(j => j.id === parentJobIdRaw && j.state === 'R')
           : undefined
-      if (!req.explicitCpusPerTask && parentJob) {
-        req.cpusPerTask = parentJob.cpusPerTask
+      if (!req.explicitCpusPerTask && interactiveParentJob) {
+        req.cpusPerTask = interactiveParentJob.cpusPerTask
       }
 
-      const partitionName = req.partition ?? parentJob?.partition ?? this.defaultPartition().name
+      const counts = resolveTaskAndGpuCounts(req)
+      if ('error' in counts) {
+        return { stdout: '', stderr: `srun: error: ${counts.error}\n`, exitCode: 1 }
+      }
+
+      const partitionName = req.partition ?? interactiveParentJob?.partition ?? this.defaultPartition().name
       const alloc = this.resolveAllocation(
         partitionName,
-        req.nodes,
-        req.cpusPerTask,
-        req.gpusPerNode,
+        counts.nodes,
+        counts.cpusPerNode,
+        counts.gpusPerNode,
         req.memoryMiB,
         true,
-        parentJob?.id,
+        interactiveParentJob?.id,
+        req.cpusPerTask,
+        counts.ntasksPerNode,
       )
       if ('error' in alloc) {
         return { stdout: '', stderr: `srun: error: Unable to allocate resources: ${alloc.error}\n`, exitCode: 1 }
@@ -1173,50 +1531,63 @@ export class SlurmScheduler {
       const primaryNode = alloc.nodes[0]!.name
       const nodelist = formatSlurmNodelist(alloc.nodes.map(n => n.name))
       const jobId = this.nextJobId++
-      this.assignJobResources(jobId, alloc.nodes, req.gpusPerNode)
-      const visibleGpus = this.getJobVisibleGpus(jobId, primaryNode)
+      this.assignJobResources(jobId, alloc.nodes, counts.gpusPerNode)
+      const visibleGpus = this.getTaskVisibleGpus(jobId, primaryNode, 0, counts.gpusPerTask)
       const workDir = req.chdir ? this.opts.fs.resolvePath(ctx.cwd, req.chdir) : ctx.cwd
-      const env: Record<string, string> = {}
-      if (req.exportAll) {
-        for (const [k, v] of ctx.env.entries()) {
-          if (k !== '?') env[k] = v
-        }
-      } else {
-        env.HOME = this.opts.profile.homeDir
-        env.USER = this.opts.profile.user
-        env.LOGNAME = this.opts.profile.user
-        env.SHELL = '/bin/bash'
-        env.PATH = BASE_SYSTEM_PATH
-        env.SCRATCH = this.opts.profile.scratchDir
-      }
-      env.HOSTNAME = primaryNode
-      env.PWD = workDir
-      env.SLURM_CLUSTER_NAME = this.opts.profile.id
-      env.SLURM_JOB_ID = String(jobId)
-      env.SLURM_JOBID = String(jobId)
-      env.SLURM_JOB_PARTITION = alloc.partition.name
-      env.SLURM_JOB_NODELIST = nodelist
-      env.SLURM_NODELIST = nodelist
-      env.SLURM_NNODES = String(req.nodes)
-      env.SLURM_CPUS_PER_TASK = String(req.cpusPerTask)
-      env.SLURM_GPUS_ON_NODE = String(req.gpusPerNode)
-      env.CUDA_VISIBLE_DEVICES = visibleGpus
-      if (req.cpuBind) {
-        env.SLURM_CPU_BIND = req.cpuBind
-      }
 
       const targetProg = basename(parsed.rest[0]!)
       const shellTargets = new Set(['bash', 'sh', 'zsh'])
       const onlyShellFlags = parsed.rest.slice(1).every(a => a === '-i' || a === '-l' || a === '--login')
       if (wantsPty && shellTargets.has(targetProg) && onlyShellFlags && this.opts.onEnterInteractiveShell) {
+        const env: Record<string, string> = {}
+        if (req.exportAll) {
+          for (const [k, v] of ctx.env.entries()) {
+            if (k !== '?') env[k] = v
+          }
+        } else {
+          env.HOME = this.opts.profile.homeDir
+          env.USER = this.opts.profile.user
+          env.LOGNAME = this.opts.profile.user
+          env.SHELL = '/bin/bash'
+          env.PATH = BASE_SYSTEM_PATH
+          env.SCRATCH = this.opts.profile.scratchDir
+        }
+        env.HOSTNAME = primaryNode
+        env.PWD = workDir
+        env.SLURM_CLUSTER_NAME = this.opts.profile.id
+        env.SLURM_JOB_ID = String(jobId)
+        env.SLURM_JOBID = String(jobId)
+        env.SLURM_JOB_PARTITION = alloc.partition.name
+        env.SLURM_JOB_NODELIST = nodelist
+        env.SLURM_NODELIST = nodelist
+        env.SLURM_NNODES = String(counts.nodes)
+        env.SLURM_NTASKS = String(counts.ntasks)
+        env.SLURM_NPROCS = String(counts.ntasks)
+        env.SLURM_NTASKS_PER_NODE = String(counts.ntasksPerNode)
+        env.SLURM_PROCID = '0'
+        env.SLURM_LOCALID = '0'
+        env.SLURM_NODEID = '0'
+        env.SLURM_CPUS_PER_TASK = String(req.cpusPerTask)
+        env.SLURM_GPUS_ON_NODE = String(counts.gpusPerNode)
+        env.CUDA_VISIBLE_DEVICES = visibleGpus
+        if (counts.gpusPerTask !== undefined) {
+          env.SLURM_GPUS_PER_TASK = String(counts.gpusPerTask)
+        }
+        if (req.cpuBind) {
+          env.SLURM_CPU_BIND = req.cpuBind
+        }
+
         const job: SlurmJob = {
           id: jobId,
           name: req.jobName ?? 'interactive',
           user: this.opts.profile.user,
           partition: alloc.partition.name,
-          nodes: req.nodes,
+          nodes: counts.nodes,
+          ntasks: counts.ntasks,
+          ntasksPerNode: counts.ntasksPerNode,
           cpusPerTask: req.cpusPerTask,
-          gpusPerNode: req.gpusPerNode,
+          gpusPerNode: counts.gpusPerNode,
+          gpusPerTask: counts.gpusPerTask,
           memoryMiB: alloc.memMiB,
           timeLimit: req.timeLimit,
           scriptPath: parsed.rest.join(' '),
@@ -1236,7 +1607,7 @@ export class SlurmScheduler {
         return {
           stdout: [
             `srun: job ${jobId} queued and waiting for resources`,
-            `srun: job ${jobId} has been allocated resources (${nodelist}, ${req.gpusPerNode} GPU${req.gpusPerNode === 1 ? '' : 's'})`,
+            `srun: job ${jobId} has been allocated resources (${nodelist}, ${counts.gpusPerNode} GPU${counts.gpusPerNode === 1 ? '' : 's'})`,
             '',
           ].join('\n'),
           stderr: '',
@@ -1249,9 +1620,12 @@ export class SlurmScheduler {
         name: req.jobName ?? targetProg,
         user: this.opts.profile.user,
         partition: alloc.partition.name,
-        nodes: req.nodes,
+        nodes: counts.nodes,
+        ntasks: counts.ntasks,
+        ntasksPerNode: counts.ntasksPerNode,
         cpusPerTask: req.cpusPerTask,
-        gpusPerNode: req.gpusPerNode,
+        gpusPerNode: counts.gpusPerNode,
+        gpusPerTask: counts.gpusPerTask,
         memoryMiB: alloc.memMiB,
         timeLimit: req.timeLimit,
         scriptPath: parsed.rest.join(' '),
@@ -1268,25 +1642,18 @@ export class SlurmScheduler {
       this.jobs.push(stepJob)
       this.opts.onStateChange?.()
 
-      const isInlineShell =
-        (parsed.rest[0] === 'bash' ||
-          parsed.rest[0] === '/bin/bash' ||
-          parsed.rest[0] === 'sh' ||
-          parsed.rest[0] === '/bin/sh') &&
-        parsed.rest[1] === '-c' &&
-        typeof parsed.rest[2] === 'string'
-
-      const quotedCmd = parsed.rest.map(t => `'${t.replace(/'/g, `'\\''`)}'`).join(' ')
-      const res = await this.opts.executeOnCompute({
-        scriptBody: isInlineShell ? parsed.rest[2]! : quotedCmd,
-        scriptArgs: isInlineShell ? parsed.rest.slice(4) : [],
-        cwd: workDir,
-        env,
+      const res = await executeStepTasks({
+        jobId,
+        partitionName: alloc.partition.name,
+        allocNodes: alloc.nodes,
+        counts,
+        cpusPerTask: req.cpusPerTask,
+        workDir,
       })
 
       this.clearJobResources(jobId)
       stepJob.exitCode = res.exitCode
-      stepJob.loadedModulesAtFinish = parseLoadedModules(res.env)
+      stepJob.loadedModulesAtFinish = res.loadedModules
       stepJob.state = res.exitCode === 0 ? 'CD' : 'F'
       stepJob.reason = res.exitCode === 0 ? 'None' : 'NonZeroExitCode'
       this.opts.onStateChange?.()
