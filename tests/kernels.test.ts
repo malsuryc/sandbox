@@ -623,6 +623,9 @@ describe('Parametric Tile B Explorer, climbTheRooflineMission & Draft Persistenc
 describe('Kernel Arena CSS scoping & ./kernels package export invariants', () => {
   it('keeps CSS strictly scoped under .sb-root and ships clean dist-lib/kernels artifacts', () => {
     assert.doesNotMatch(KERNEL_ARENA_CSS, /(^|\})\s*(:root|html|body|\*|button)\s*[,{]/m)
+    assert.doesNotMatch(KERNEL_ARENA_CSS, /resize:\s*vertical/)
+    assert.match(KERNEL_ARENA_CSS, /\.ka-code-editor\s*\{[\s\S]*?resize:\s*none;/)
+    assert.match(KERNEL_ARENA_CSS, /\.ka-code-editor\[readonly\]\s*\{[\s\S]*?cursor:\s*default;/)
 
     const distLibDir = fileURLToPath(new URL('../dist-lib', import.meta.url))
     const kernelsJs = join(distLibDir, 'kernels.js')

@@ -226,6 +226,12 @@ export const KERNEL_ARENA_CSS = `
   font: 11.5px var(--mono);
   background: var(--code-bg);
   padding: 1px 4px;
+  overflow-wrap: anywhere;
+}
+
+.sb-root .ka-brief > *,
+.sb-root .ka-checkpoint > * {
+  min-width: 0;
 }
 
 .sb-root .ka-checkpoints {
@@ -434,8 +440,9 @@ export const KERNEL_ARENA_CSS = `
   flex: 1;
   width: 100%;
   min-height: 360px;
+  overflow-y: auto;
   border: 0;
-  resize: vertical;
+  resize: none;
   padding: 12px 14px;
   font: 12px/1.55 var(--mono);
   background: var(--editor-bg);
@@ -447,6 +454,11 @@ export const KERNEL_ARENA_CSS = `
 .sb-root .ka-code-editor[readonly] {
   background: var(--surface-subtle);
   color: var(--editor-ink);
+  cursor: default;
+}
+
+.sb-root .ka-code-editor:not([readonly]):focus {
+  box-shadow: inset 3px 0 0 var(--green);
 }
 
 .sb-root .ka-error-banner {
@@ -465,9 +477,25 @@ export const KERNEL_ARENA_CSS = `
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   font: 11px var(--mono);
   color: var(--muted);
+}
+
+.sb-root .ka-foot-link {
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.sb-root .ka-foot-link:hover {
+  color: var(--ink);
 }
 
 .sb-root .ka-roofline-card {
@@ -728,17 +756,17 @@ export const KERNEL_ARENA_CSS = `
 
 @container kernel-arena (max-width: 900px) {
   .sb-root .ka-brief {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .sb-root .ka-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .sb-root .ka-left {
     border-right: 0;
     border-bottom: 1px solid var(--line);
   }
   .sb-root .ka-panels {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 `

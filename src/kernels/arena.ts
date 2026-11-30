@@ -201,7 +201,8 @@ export async function mountKernelArena(
           <section class="ka-left" aria-label="Kernel implementation">
             <div class="ka-pane-head">
               <span class="ka-pane-title" data-role="editor-title">Micro-Kernel Source</span>
-              <div style="display:flex;align-items:center;gap:8px">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span class="ka-badge" data-role="editor-mode-badge">Read-only C reference</span>
                 <span class="ka-pane-meta" data-role="editor-meta"></span>
                 <button type="button" class="ka-btn" data-action="reset-wgsl" style="padding:2px 7px;font-size:11px" hidden>Reset WGSL</button>
               </div>
@@ -239,6 +240,7 @@ export async function mountKernelArena(
   const checkpointList = root.querySelector<HTMLElement>('[data-role="checkpoint-list"]')
   const completeBanner = root.querySelector<HTMLElement>('[data-role="complete-banner"]')
   const editorTitle = root.querySelector<HTMLElement>('[data-role="editor-title"]')!
+  const editorModeBadge = root.querySelector<HTMLElement>('[data-role="editor-mode-badge"]')!
   const editorMeta = root.querySelector<HTMLElement>('[data-role="editor-meta"]')!
   const resetWgslBtn = root.querySelector<HTMLButtonElement>('[data-action="reset-wgsl"]')!
   const presetSummary = root.querySelector<HTMLElement>('[data-role="preset-summary"]')!
@@ -246,6 +248,7 @@ export async function mountKernelArena(
   const codeEditor = root.querySelector<HTMLTextAreaElement>('[data-role="code-editor"]')!
   const errorBanner = root.querySelector<HTMLElement>('[data-role="error-banner"]')!
   const footLeft = root.querySelector<HTMLElement>('[data-role="foot-left"]')!
+  const footRight = root.querySelector<HTMLElement>('[data-role="foot-right"]')!
   const rooflineTitle = root.querySelector<HTMLElement>('[data-role="roofline-title"]')!
   const rooflineSub = root.querySelector<HTMLElement>('[data-role="roofline-sub"]')!
   const rooflineSvgHost = root.querySelector<HTMLElement>('[data-role="roofline-svg-host"]')!
@@ -425,17 +428,23 @@ export async function mountKernelArena(
       : usesCpuTile
         ? `Freestanding C + SIMD128 Reference · ${preset.shortLabel} (B=${st.tileSize}, ${st.precision.toUpperCase()}).c`
         : `Freestanding C + SIMD128 Reference · ${preset.shortLabel} (${st.precision.toUpperCase()}).c`
+    editorModeBadge.textContent = isWgsl ? 'Editable WGSL' : 'Read-only C reference'
+    editorModeBadge.dataset.tone = isWgsl ? 'good' : 'neutral'
     editorMeta.textContent = isWgsl
       ? st.webgpu.available
-        ? 'Editable WGSL · compiled natively via GPUDevice'
-        : 'Read/Edit preview · navigator.gpu unavailable here'
-      : `Synthesized to ${wasmKb} KB freestanding wasm32`
+        ? 'Compiled natively via GPUDevice'
+        : 'navigator.gpu unavailable here'
+      : `Synthesized to ${wasmKb} KB wasm32`
     resetWgslBtn.hidden = !isWgsl
 
     presetSummary.textContent = preset.summary
     presetHint.textContent = `Next step → ${preset.optimizationHint}`
 
     codeEditor.readOnly = !preset.editable
+    codeEditor.setAttribute(
+      'aria-label',
+      isWgsl ? 'Editable WebGPU WGSL shader source' : 'Read-only C and SIMD128 reference source',
+    )
     const codeKey = isWgsl ? preset.id : `${preset.id}:${st.tileSize}:${st.precision}`
     const targetCode = isWgsl
       ? st.wgslSources[preset.id as WebGpuKernelId]
@@ -458,6 +467,12 @@ export async function mountKernelArena(
     }
 
     footLeft.textContent = `${st.warmupRuns} warmup + ${st.timedRuns} timed runs · 2N³ = ${(2 * st.n ** 3).toLocaleString('en-US')} FLOPs`
+    if (isWgsl) {
+      footRight.textContent = 'Ctrl/Cmd+Enter to compile & run'
+    } else {
+      const knobLabel = usesCpuTile ? 'Use N / Tile B / Precision knobs' : 'Use N / Precision knobs'
+      footRight.innerHTML = `${knobLabel} · <button type="button" class="ka-foot-link" data-preset="wgsl_naive">Switch to G1–G3 WGSL to edit code →</button>`
+    }
 
     const panels = session.panels()
     const timingPanel = panels.find((p): p is TimingPanel => p.id === 'timing')!
