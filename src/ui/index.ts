@@ -1,4 +1,8 @@
 export {
+  mountTerminalEditor,
+  type MountedTerminalEditor,
+} from './terminal-editor.ts'
+export {
   mountSandbox,
   type MountSandboxOptions,
   type SandboxChromeMode,

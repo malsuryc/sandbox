@@ -1,4 +1,4 @@
-import { i as $e, D as De, a as Ee, t as Le, c as Re, v as je, d as Fe, f as Se, L as Ue, e as Te, g as Oe, W as Ge, C as He } from "./webgpu-runner.js";
+import { i as $e, D as Ee, a as De, t as Le, c as Re, v as je, d as Fe, f as Se, L as Ue, e as Te, g as Oe, W as Ge, C as He } from "./webgpu-runner.js";
 function G(d, e) {
   return { name: d, trusted: !0, execute: e };
 }
@@ -211,7 +211,7 @@ Hint: ${S} is a single-socket login node. Allocate a dual-socket compute node wi
     r[xe] = i;
     const a = await e.execSubcommand(f, b.cwd, r), l = t.get(i) ?? [];
     if (t.delete(i), a.exitCode !== 0 && !l.length) return a;
-    const x = b.env.get("HOSTNAME") || d.loginHost, M = de(d, x), C = ne(M), v = l.at(-1), N = v ? v.elapsedSeconds : 42e-4, _ = v ? v.threads : 1, y = N * _ * 1e3, k = Math.round(N * _ * C.clockGhz * 1e9), P = v ? v.bottleneck === "compute" ? 2.18 : v.bottleneck === "2-socket DRAM" ? 0.94 : v.bottleneck === "1-socket DRAM" ? 0.56 : 0.34 : 1.12, B = Math.round(k * P), I = v ? v.llcLoadMisses : 14200, A = v ? v.cacheMissRatePct : 8.4, L = Math.round(I * 1.18), R = Math.max(L + 1, Math.round(L * 100 / Math.max(0.5, A))), U = Math.round(B * 0.42), j = v?.l1dLoadMisses ?? Math.max(R, Math.round(U * 0.065)), E = v ? Math.round(v.achievedGflops * N * 1e9 / 8) : 0, F = ["", ` Performance counter stats for '${f.join(" ")}':`, ""];
+    const x = b.env.get("HOSTNAME") || d.loginHost, M = de(d, x), C = ne(M), v = l.at(-1), N = v ? v.elapsedSeconds : 42e-4, _ = v ? v.threads : 1, y = N * _ * 1e3, k = Math.round(N * _ * C.clockGhz * 1e9), P = v ? v.bottleneck === "compute" ? 2.18 : v.bottleneck === "2-socket DRAM" ? 0.94 : v.bottleneck === "1-socket DRAM" ? 0.56 : 0.34 : 1.12, B = Math.round(k * P), I = v ? v.llcLoadMisses : 14200, A = v ? v.cacheMissRatePct : 8.4, L = Math.round(I * 1.18), R = Math.max(L + 1, Math.round(L * 100 / Math.max(0.5, A))), U = Math.round(B * 0.42), j = v?.l1dLoadMisses ?? Math.max(R, Math.round(U * 0.065)), D = v ? Math.round(v.achievedGflops * N * 1e9 / 8) : 0, F = ["", ` Performance counter stats for '${f.join(" ")}':`, ""];
     for (const O of $) if (O === "task-clock") F.push(`${y.toFixed(2).padStart(18)} msec task-clock                       #    ${_.toFixed(3)} CPUs utilized`);
     else if (O === "cycles" || O === "cpu-cycles") F.push(`${V(k).padStart(18)}      ${O.padEnd(32)} #    ${C.clockGhz.toFixed(3)} GHz`);
     else if (O === "instructions") F.push(`${V(B).padStart(18)}      instructions                     #    ${P.toFixed(2)}  insn per cycle`);
@@ -221,7 +221,7 @@ Hint: ${S} is a single-socket login node. Allocate a dual-socket compute node wi
     else if (O === "LLC-load-misses") {
       const W = v?.bottleneck === "remote NUMA hop" ? "  (remote NUMA DRAM across UPI)" : v?.initPolicy === "serial" && v.threads > M.coresPerSocket && v.memBindMode === "first-touch" ? "  (serial first-touch -> node 0 IMC contention)" : "";
       F.push(`${V(I).padStart(18)}      LLC-load-misses${W}`);
-    } else O === "L1-dcache-loads" ? F.push(`${V(U).padStart(18)}      L1-dcache-loads`) : O === "L1-dcache-load-misses" ? F.push(`${V(j).padStart(18)}      L1-dcache-load-misses`) : O === "fp_arith_inst_retired.scalar_double" ? F.push(`${V(E).padStart(18)}      fp_arith_inst_retired.scalar_double`) : F.push(`${V(Math.round(B * 0.05)).padStart(18)}      ${O}`);
+    } else O === "L1-dcache-loads" ? F.push(`${V(U).padStart(18)}      L1-dcache-loads`) : O === "L1-dcache-load-misses" ? F.push(`${V(j).padStart(18)}      L1-dcache-load-misses`) : O === "fp_arith_inst_retired.scalar_double" ? F.push(`${V(D).padStart(18)}      fp_arith_inst_retired.scalar_double`) : F.push(`${V(Math.round(B * 0.05)).padStart(18)}      ${O}`);
     F.push(""), F.push(`       ${N.toFixed(6)} seconds time elapsed`), F.push("");
     const q = `${F.join(`
 `)}
@@ -272,15 +272,15 @@ Hint: ${S} is a single-socket login node. Allocate a dual-socket compute node wi
       if ((j === "--n" || j === "-n") && o[U + 1]) S = Number.parseInt(o[++U], 10);
       else if (j.startsWith("--n=")) S = Number.parseInt(j.slice(4), 10);
       else if (j === "--init" && o[U + 1]) {
-        const E = o[++U];
-        if (E !== "serial" && E !== "parallel") return { stdout: "", stderr: `stencil: --init must be "serial" or "parallel" (got "${E}")
+        const D = o[++U];
+        if (D !== "serial" && D !== "parallel") return { stdout: "", stderr: `stencil: --init must be "serial" or "parallel" (got "${D}")
 `, exitCode: 1 };
-        m = E;
+        m = D;
       } else if (j.startsWith("--init=")) {
-        const E = j.slice(7);
-        if (E !== "serial" && E !== "parallel") return { stdout: "", stderr: `stencil: --init must be "serial" or "parallel" (got "${E}")
+        const D = j.slice(7);
+        if (D !== "serial" && D !== "parallel") return { stdout: "", stderr: `stencil: --init must be "serial" or "parallel" (got "${D}")
 `, exitCode: 1 };
-        m = E;
+        m = D;
       } else if (j === "--steps" && o[U + 1]) c = Number.parseInt(o[++U], 10);
       else if (j.startsWith("--steps=")) c = Number.parseInt(j.slice(8), 10);
       else if (j === "--threads" && o[U + 1]) f = Number.parseInt(o[++U], 10);
@@ -382,35 +382,35 @@ function Ye(d, e) {
   return { command: G("__hpc_gemm_bench", async (u, h) => {
     let o = "gcc-13.2", b = "naive_ijk", S, c = 256, m = 32, f = 1, $ = 5, i, r = !1, a = !1;
     for (let T = 0; T < u.length; T++) {
-      const D = u[T];
-      if (D === "--help" || D === "-h") return { stdout: ["gemm_bench — Freestanding Wasm SIMD128 & WebGPU WGSL dense GEMM micro-benchmark", "Usage: gemm_bench [options]", "", "Options:", "  -k, --kernel <id>        naive_ijk | reordered_ikj | tiled_b32 | simd128 |", "                           wgsl_naive | wgsl_workgroup_tiled | wgsl_coarsened_4x4", "  -n, --n <size>           Matrix dimension N in [16..1024] (default: 256)", "  -b, --tile <B>           CPU cache block size B in {8,16,32,64,128} (default: 32)", "  -p, --precision <prec>   f64 | f32 (default: f64 for CPU, f32 for WGSL)", "      --wgsl <path>        Compile & benchmark a custom .wgsl shader file on GPU", "      --runs <count>       Timed runs >= 5 (default: 5)", "      --warmup <count>     Warmup runs >= 1 (default: 1)", "      --csv-header         Print CSV header row and exit", "      --csv                Emit single verified CSV row for batch sweeps", "      --strict-gpu         Require browser WebGPU hardware (disable fallback)", ""].join(`
+      const E = u[T];
+      if (E === "--help" || E === "-h") return { stdout: ["gemm_bench — Freestanding Wasm SIMD128 & WebGPU WGSL dense GEMM micro-benchmark", "Usage: gemm_bench [options]", "", "Options:", "  -k, --kernel <id>        naive_ijk | reordered_ikj | tiled_b32 | simd128 |", "                           wgsl_naive | wgsl_workgroup_tiled | wgsl_coarsened_4x4", "  -n, --n <size>           Matrix dimension N in [16..1024] (default: 256)", "  -b, --tile <B>           CPU cache block size B in {8,16,32,64,128} (default: 32)", "  -p, --precision <prec>   f64 | f32 (default: f64 for CPU, f32 for WGSL)", "      --wgsl <path>        Compile & benchmark a custom .wgsl shader file on GPU", "      --runs <count>       Timed runs >= 5 (default: 5)", "      --warmup <count>     Warmup runs >= 1 (default: 1)", "      --csv-header         Print CSV header row and exit", "      --csv                Emit single verified CSV row for batch sweeps", "      --strict-gpu         Require browser WebGPU hardware (disable fallback)", ""].join(`
 `), stderr: "", exitCode: 0 };
-      if (D === "--csv-header") return { stdout: `${Je}
+      if (E === "--csv-header") return { stdout: `${Je}
 `, stderr: "", exitCode: 0 };
-      if (D === "--csv") r = !0;
-      else if (D === "--strict-gpu") a = !0;
-      else if (D === "--toolchain" && u[T + 1]) o = u[++T];
-      else if ((D === "-k" || D === "--kernel") && u[T + 1]) b = u[++T];
-      else if (D.startsWith("--kernel=")) b = D.slice(9);
-      else if ((D === "-n" || D === "--n") && u[T + 1]) c = Number.parseInt(u[++T], 10);
-      else if (D.startsWith("--n=")) c = Number.parseInt(D.slice(4), 10);
-      else if ((D === "-b" || D === "--tile") && u[T + 1]) m = Number.parseInt(u[++T], 10);
-      else if (D.startsWith("--tile=")) m = Number.parseInt(D.slice(7), 10);
-      else if ((D === "-p" || D === "--precision") && u[T + 1]) {
+      if (E === "--csv") r = !0;
+      else if (E === "--strict-gpu") a = !0;
+      else if (E === "--toolchain" && u[T + 1]) o = u[++T];
+      else if ((E === "-k" || E === "--kernel") && u[T + 1]) b = u[++T];
+      else if (E.startsWith("--kernel=")) b = E.slice(9);
+      else if ((E === "-n" || E === "--n") && u[T + 1]) c = Number.parseInt(u[++T], 10);
+      else if (E.startsWith("--n=")) c = Number.parseInt(E.slice(4), 10);
+      else if ((E === "-b" || E === "--tile") && u[T + 1]) m = Number.parseInt(u[++T], 10);
+      else if (E.startsWith("--tile=")) m = Number.parseInt(E.slice(7), 10);
+      else if ((E === "-p" || E === "--precision") && u[T + 1]) {
         const H = u[++T].toLowerCase();
         if (H !== "f64" && H !== "f32") return { stdout: "", stderr: `gemm_bench: invalid precision "${H}" (expected f64 or f32)
 `, exitCode: 1 };
         S = H;
-      } else if (D.startsWith("--precision=")) {
-        const H = D.slice(12).toLowerCase();
+      } else if (E.startsWith("--precision=")) {
+        const H = E.slice(12).toLowerCase();
         if (H !== "f64" && H !== "f32") return { stdout: "", stderr: `gemm_bench: invalid precision "${H}" (expected f64 or f32)
 `, exitCode: 1 };
         S = H;
-      } else if (D === "--wgsl" && u[T + 1]) i = u[++T];
-      else if (D.startsWith("--wgsl=")) i = D.slice(7);
-      else if (D === "--runs" && u[T + 1]) $ = Math.max(5, Number.parseInt(u[++T], 10) || 5);
-      else if (D === "--warmup" && u[T + 1]) f = Math.max(1, Number.parseInt(u[++T], 10) || 1);
-      else return { stdout: "", stderr: `gemm_bench: unrecognized option "${D}" (try "gemm_bench --help")
+      } else if (E === "--wgsl" && u[T + 1]) i = u[++T];
+      else if (E.startsWith("--wgsl=")) i = E.slice(7);
+      else if (E === "--runs" && u[T + 1]) $ = Math.max(5, Number.parseInt(u[++T], 10) || 5);
+      else if (E === "--warmup" && u[T + 1]) f = Math.max(1, Number.parseInt(u[++T], 10) || 1);
+      else return { stdout: "", stderr: `gemm_bench: unrecognized option "${E}" (try "gemm_bench --help")
 `, exitCode: 1 };
     }
     const l = h.env.get("HOSTNAME") || d.loginHost, x = Xe(d, l);
@@ -430,8 +430,8 @@ function Ye(d, e) {
       const T = (h.env.get("LOADEDMODULES") ?? "").split(":").filter(Boolean);
       if (!(o.startsWith("cuda-") || T.some((H) => H.startsWith("cuda/")))) return { stdout: "", stderr: `gemm_bench: GPU kernel "${M}" requires a CUDA toolkit module (run "module load cuda/12.8").
 `, exitCode: 1 };
-      const D = h.env.get("CUDA_VISIBLE_DEVICES") ?? "";
-      if (!x.gpu || !D.trim()) return { stdout: "", stderr: `gemm_bench: GPU kernel "${M}" requires an active GPU allocation on ${l} (request --gpus-per-node=1 on gpu-a30 or gpu-4090d).
+      const E = h.env.get("CUDA_VISIBLE_DEVICES") ?? "";
+      if (!x.gpu || !E.trim()) return { stdout: "", stderr: `gemm_bench: GPU kernel "${M}" requires an active GPU allocation on ${l} (request --gpus-per-node=1 on gpu-a30 or gpu-4090d).
 `, exitCode: 1 };
       if (S === "f64") return { stdout: "", stderr: `gemm_bench: WebGPU WGSL kernel "${M}" supports --precision f32 only.
 `, exitCode: 1 };
@@ -439,23 +439,23 @@ function Ye(d, e) {
     const v = C ? "f32" : S ?? "f64", N = w(c);
     let _;
     if (C) if (i) {
-      const T = i.replace(/^~(?=\/|$)/, d.homeDir), D = e.fs.resolvePath(h.cwd, T);
-      if (!await e.fs.exists(D)) return { stdout: "", stderr: `gemm_bench: cannot read WGSL shader "${i}": No such file or directory
+      const T = i.replace(/^~(?=\/|$)/, d.homeDir), E = e.fs.resolvePath(h.cwd, T);
+      if (!await e.fs.exists(E)) return { stdout: "", stderr: `gemm_bench: cannot read WGSL shader "${i}": No such file or directory
 `, exitCode: 1 };
-      _ = await e.fs.readFile(D);
-    } else _ = De[M];
+      _ = await e.fs.readFile(E);
+    } else _ = Ee[M];
     let y, k, P;
     if (C) {
-      const T = p(), D = await T.probe();
-      if (D.available) try {
+      const T = p(), E = await T.probe();
+      if (E.available) try {
         const H = await T.run({ wgslSource: _, n: c, aF64: N.a, bF64: N.b, warmupRuns: f, timedRuns: $ });
         y = H.cOutput, k = H.samplesMs, P = "webgpu-device";
       } catch (H) {
-        return { stdout: "", stderr: `gemm_bench: ${H instanceof Ee || H instanceof Error ? H.message : String(H)}
+        return { stdout: "", stderr: `gemm_bench: ${H instanceof De || H instanceof Error ? H.message : String(H)}
 `, exitCode: 1 };
       }
       else {
-        if (a) return { stdout: "", stderr: `gemm_bench: WebGPU hardware required (--strict-gpu): ${D.reason ?? "navigator.gpu unavailable"}
+        if (a) return { stdout: "", stderr: `gemm_bench: WebGPU hardware required (--strict-gpu): ${E.reason ?? "navigator.gpu unavailable"}
 `, exitCode: 1 };
         if (!/@compute\b/.test(_) || /\bSYNTAX_ERROR\b/.test(_)) return { stdout: "", stderr: `gemm_bench: WGSL compile error: missing @compute entry point or invalid WGSL syntax
 `, exitCode: 1 };
@@ -468,11 +468,11 @@ function Ye(d, e) {
       const T = await g().run({ kernelId: M, precision: v, n: c, tileSize: m, aF64: N.a, bF64: N.b, warmupRuns: f, timedRuns: $ });
       y = T.cOutput, k = T.samplesMs, P = "wasm32-simd128";
     }
-    const B = Re(k, c, f), I = je(y, N.refF64, v), { layout: A, effectiveBytes: L, arithmeticIntensity: R } = Fe(M, v, c, { tileSize: m, wgslSource: _ }), U = ne(x), j = U.peakCoreGflops / U.bw1SocketGBps, E = (C ? A.localityPattern !== "global-vram-naive" : R >= Math.max(1.5, j * 5) && A.localityPattern !== "l1-spill-to-l2") ? "compute" : "1-socket DRAM", F = Number((B.gflops / Math.max(0.05, R)).toFixed(1)), q = Number((B.medianMs / 1e3).toFixed(6)), O = A.localityPattern === "strided-cache-thrash" ? c * c * c : Math.max(256, Math.round(L / 64)), W = A.totalFootprintBytes > U.llcBytesPerSocket ? Math.round(L / 64) : Math.max(128, Math.round(A.totalFootprintBytes / 64)), J = A.localityPattern === "strided-cache-thrash" ? 71.4 : A.localityPattern === "l1-spill-to-l2" ? 28.6 : A.localityPattern === "unit-stride-stream" ? 14.2 : 2.4, X = Number.parseInt(h.env.get("SLURM_JOB_ID") ?? "", 10), Q = M === "tiled_b32" && m !== 32 ? `tiled_b${m}` : M === "simd128" && m !== 32 ? `simd128_b${m}` : M;
-    e.recordBenchmarkRun({ kernel: "gemm", label: `${Q} (${v.toUpperCase()} N=${c})`, host: l, jobId: Number.isFinite(X) ? X : void 0, n: c, threads: 1, procBind: "close", cpuBindNodes: [0], memBindMode: "first-touch", memNodes: [0], arithmeticIntensity: Number(R.toFixed(2)), achievedBandwidthGBps: F, achievedGflops: Number(B.gflops.toFixed(2)), ceilingBandwidthGBps: U.bw1SocketGBps, peakComputeGflops: C ? 1850 : U.peakCoreGflops * (v === "f32" ? 2 : 1), ridgeIntensity: Number(j.toFixed(2)), bottleneck: E, elapsedSeconds: q, llcLoadMisses: W, l1dLoadMisses: O, cacheMissRatePct: J, gemmKernelId: M, precision: v, tileSize: C ? void 0 : m, frobeniusRelError: I.frobeniusRelError, executionBackend: P }, h.env);
+    const B = Re(k, c, f), I = je(y, N.refF64, v), { layout: A, effectiveBytes: L, arithmeticIntensity: R } = Fe(M, v, c, { tileSize: m, wgslSource: _ }), U = ne(x), j = U.peakCoreGflops / U.bw1SocketGBps, D = (C ? A.localityPattern !== "global-vram-naive" : R >= Math.max(1.5, j * 5) && A.localityPattern !== "l1-spill-to-l2") ? "compute" : "1-socket DRAM", F = Number((B.gflops / Math.max(0.05, R)).toFixed(1)), q = Number((B.medianMs / 1e3).toFixed(6)), O = A.localityPattern === "strided-cache-thrash" ? c * c * c : Math.max(256, Math.round(L / 64)), W = A.totalFootprintBytes > U.llcBytesPerSocket ? Math.round(L / 64) : Math.max(128, Math.round(A.totalFootprintBytes / 64)), J = A.localityPattern === "strided-cache-thrash" ? 71.4 : A.localityPattern === "l1-spill-to-l2" ? 28.6 : A.localityPattern === "unit-stride-stream" ? 14.2 : 2.4, X = Number.parseInt(h.env.get("SLURM_JOB_ID") ?? "", 10), Q = M === "tiled_b32" && m !== 32 ? `tiled_b${m}` : M === "simd128" && m !== 32 ? `simd128_b${m}` : M;
+    e.recordBenchmarkRun({ kernel: "gemm", label: `${Q} (${v.toUpperCase()} N=${c})`, host: l, jobId: Number.isFinite(X) ? X : void 0, n: c, threads: 1, procBind: "close", cpuBindNodes: [0], memBindMode: "first-touch", memNodes: [0], arithmeticIntensity: Number(R.toFixed(2)), achievedBandwidthGBps: F, achievedGflops: Number(B.gflops.toFixed(2)), ceilingBandwidthGBps: U.bw1SocketGBps, peakComputeGflops: C ? 1850 : U.peakCoreGflops * (v === "f32" ? 2 : 1), ridgeIntensity: Number(j.toFixed(2)), bottleneck: D, elapsedSeconds: q, llcLoadMisses: W, l1dLoadMisses: O, cacheMissRatePct: J, gemmKernelId: M, precision: v, tileSize: C ? void 0 : m, frobeniusRelError: I.frobeniusRelError, executionBackend: P }, h.env);
     const Pe = C ? `${A.tileShape.split(" ")[0]}` : String(m);
     return r ? { stdout: `${[Q, v, String(c), Pe, l, P, B.medianMs.toFixed(3), B.stdDevMs.toFixed(3), B.gflops.toFixed(2), R.toFixed(2), I.frobeniusRelError.toExponential(3), I.passed ? "PASS" : "FAIL"].join(",")}
-`, stderr: "", exitCode: I.passed ? 0 : 1 } : { stdout: [`gemm_bench: kernel=${Q} precision=${v} n=${c} tile=${C ? A.tileShape : `${m}x${m}`} host=${l} backend=${P}`, `timing: warmup=${f} runs=${B.timedRuns} median_ms=${B.medianMs.toFixed(3)} stddev_ms=${B.stdDevMs.toFixed(3)} gflops=${B.gflops.toFixed(2)} intensity=${R.toFixed(2)} FLOP/B`, `locality: pattern=${A.localityPattern} working_set=${A.tileWorkingSetBytes > 0 ? Se(A.tileWorkingSetBytes) : Se(A.totalFootprintBytes)}${A.tileWorkingSetBytes > Ue && !C ? " [L1d SPILL -> L2]" : ""} bottleneck="${E}"`, `verification: frobenius_rel_error=${I.frobeniusRelError.toExponential(3)} threshold=${I.threshold.toExponential(0)} [${I.passed ? "PASS" : "FAIL"}]`, ""].join(`
+`, stderr: "", exitCode: I.passed ? 0 : 1 } : { stdout: [`gemm_bench: kernel=${Q} precision=${v} n=${c} tile=${C ? A.tileShape : `${m}x${m}`} host=${l} backend=${P}`, `timing: warmup=${f} runs=${B.timedRuns} median_ms=${B.medianMs.toFixed(3)} stddev_ms=${B.stdDevMs.toFixed(3)} gflops=${B.gflops.toFixed(2)} intensity=${R.toFixed(2)} FLOP/B`, `locality: pattern=${A.localityPattern} working_set=${A.tileWorkingSetBytes > 0 ? Se(A.tileWorkingSetBytes) : Se(A.totalFootprintBytes)}${A.tileWorkingSetBytes > Ue && !C ? " [L1d SPILL -> L2]" : ""} bottleneck="${D}"`, `verification: frobenius_rel_error=${I.frobeniusRelError.toExponential(3)} threshold=${I.threshold.toExponential(0)} [${I.passed ? "PASS" : "FAIL"}]`, ""].join(`
 `), stderr: "", exitCode: I.passed ? 0 : 1 };
   }), dispose() {
     s?.dispose(), s = null, n?.dispose(), n = null, t.clear();
@@ -1343,16 +1343,16 @@ Compute nodes only accept SSH when you hold an active Slurm allocation (pam_slur
 `, stderr: "", exitCode: 0 };
     let M, C = !1;
     const v = [], N = /* @__PURE__ */ new Set(["-I", "-L", "-l", "-D", "-U", "-arch", "-gencode", "-Xcompiler", "-std"]);
-    for (let E = 0; E < x.length; E++) {
-      const F = x[E];
+    for (let D = 0; D < x.length; D++) {
+      const F = x[D];
       if (F === "-o") {
-        const q = x[++E];
+        const q = x[++D];
         if (!q) return { stdout: "", stderr: `${a}: error: missing filename after '-o'
 `, exitCode: 1 };
         M = q;
       } else if (F.startsWith("-o") && F.length > 2) M = F.slice(2);
       else if (F === "-c") C = !0;
-      else if (N.has(F)) E++;
+      else if (N.has(F)) D++;
       else {
         if (F.startsWith("-")) continue;
         v.push(F);
@@ -1361,9 +1361,9 @@ Compute nodes only accept SSH when you hold an active Slurm allocation (pam_slur
     if (!v.length) return { stdout: "", stderr: `${a}: fatal error: no input files
 compilation terminated.
 `, exitCode: 1 };
-    for (const E of v) {
-      const F = e.fs.resolvePath(r.cwd, E);
-      if (!await e.fs.exists(F)) return { stdout: "", stderr: `${a}: error: ${E}: No such file or directory
+    for (const D of v) {
+      const F = e.fs.resolvePath(r.cwd, D);
+      if (!await e.fs.exists(F)) return { stdout: "", stderr: `${a}: error: ${D}: No such file or directory
 ${a}: fatal error: no input files
 compilation terminated.
 `, exitCode: 1 };
@@ -1371,13 +1371,13 @@ compilation terminated.
     const _ = v[0], y = C ? `${_.replace(/\.[^./]+$/, "").split("/").at(-1) ?? "out"}.o` : "a.out", k = e.fs.resolvePath(r.cwd, M ?? y), P = k.lastIndexOf("/");
     if (P > 0 && await e.fs.mkdir(k.slice(0, P), { recursive: !0 }), C) return await e.fs.writeFile(k, `# simulated object (${a} ${l}): ${v.join(" ")}
 `), { stdout: "", stderr: "", exitCode: 0 };
-    const B = (await Promise.all(v.map(async (E) => e.fs.readFile(e.fs.resolvePath(r.cwd, E))))).join(`
-`), I = [...B.matchAll(/printf\s*\(\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g)], A = [...B.matchAll(/<<\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g)], L = [...I.map((E) => E[1].replace(/\\n/g, `
-`).replace(/\\t/g, "	")), ...A.map((E) => E[1].replace(/\\n/g, `
-`).replace(/\\t/g, "	"))], R = a === "nvcc" || v.some((E) => E.endsWith(".cu")), U = a === "mpicc" || a === "mpicxx" || /\bMPI_Init\b/.test(B), j = ["#!/bin/bash"];
+    const B = (await Promise.all(v.map(async (D) => e.fs.readFile(e.fs.resolvePath(r.cwd, D))))).join(`
+`), I = [...B.matchAll(/printf\s*\(\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g)], A = [...B.matchAll(/<<\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g)], L = [...I.map((D) => D[1].replace(/\\n/g, `
+`).replace(/\\t/g, "	")), ...A.map((D) => D[1].replace(/\\n/g, `
+`).replace(/\\t/g, "	"))], R = a === "nvcc" || v.some((D) => D.endsWith(".cu")), U = a === "mpicc" || a === "mpicxx" || /\bMPI_Init\b/.test(B), j = ["#!/bin/bash"];
     if (R && j.push('if [ "${HOSTNAME:-login01}" = "login01" ] || [ -z "${CUDA_VISIBLE_DEVICES:-}" ]; then', '  echo "CUDA runtime error: no CUDA-capable device is detected (allocate a GPU node via srun or sbatch)" >&2', "  exit 1", "fi"), L.length) {
-      const E = L.join(""), F = E.endsWith(`
-`) ? E.slice(0, -1) : E;
+      const D = L.join(""), F = D.endsWith(`
+`) ? D.slice(0, -1) : D;
       for (const q of F.split(`
 `)) j.push(`echo ${JSON.stringify(q)}`);
     } else U ? j.push(`echo "[rank \${OMPI_COMM_WORLD_RANK:-0}/\${OMPI_COMM_WORLD_SIZE:-1} on $(hostname)] MPI binary built with ${a} (${v.join(", ")})"`) : j.push(`echo "[$(hostname)] Executed ${M ?? y} (built from ${v.join(", ")} with ${a} ${l})"`);
@@ -1707,7 +1707,7 @@ __hpc_turn_done "$?"`, o = await this.bash.exec(h, { cwd: n.cwd, env: u, replace
     this.history.length = 0, this.commandLog.length = 0, this.benchmarkRuns.length = 0, this.readyPromise = this.initialize(!this.mission), await this.readyPromise, this.mission && e !== null && await this.writeFile(this.mission.editableFile.path, e), this.notify();
   }
   async revertEditableFile() {
-    await this.ready(), this.mission && (await this.writeFile(this.mission.editableFile.path, this.mission.editableFile.initialContent), this.writeDraftStorage(this.mission.editableFile.initialContent), this.notify());
+    await this.ready(), this.mission && (this.activeEditorState?.path === this.mission.editableFile.path && (this.activeEditorState = null), await this.writeFile(this.mission.editableFile.path, this.mission.editableFile.initialContent), this.writeDraftStorage(this.mission.editableFile.initialContent), this.notify());
   }
   async resetAll() {
     await this.ready(), this.mission && this.writeDraftStorage(this.mission.editableFile.initialContent), this.clearPlaygroundStorage(), this.history.length = 0, this.commandLog.length = 0, this.benchmarkRuns.length = 0, this.readyPromise = this.initialize(!1), await this.readyPromise, this.notify();

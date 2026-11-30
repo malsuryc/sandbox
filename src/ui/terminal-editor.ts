@@ -42,6 +42,8 @@ export function mountTerminalEditor(
   state: EditorSessionState,
   onClosed: (summaryLine?: string) => void,
 ): MountedTerminalEditor {
+  const abort = new AbortController()
+  const opts = { signal: abort.signal }
   let savedText = state.initialContent
   let dirty = false
   let vimMode: 'normal' | 'insert' | 'command' = state.kind === 'vim' ? 'normal' : 'insert'
@@ -160,20 +162,26 @@ export function mountTerminalEditor(
   }
   updateCursorLabel()
 
-  area.addEventListener('input', () => {
-    if (undoStack.at(-1) !== area.value) {
-      undoStack.push(area.value)
-      if (undoStack.length > 50) undoStack.shift()
-    }
-    nanoConfirmExit = false
-    syncDirtyState()
-    updateCursorLabel()
-  })
+  area.addEventListener(
+    'input',
+    () => {
+      if (undoStack.at(-1) !== area.value) {
+        undoStack.push(area.value)
+        if (undoStack.length > 50) undoStack.shift()
+      }
+      nanoConfirmExit = false
+      syncDirtyState()
+      updateCursorLabel()
+    },
+    opts,
+  )
 
-  area.addEventListener('click', updateCursorLabel)
-  area.addEventListener('keyup', updateCursorLabel)
+  area.addEventListener('click', updateCursorLabel, opts)
+  area.addEventListener('keyup', updateCursorLabel, opts)
 
-  area.addEventListener('keydown', e => {
+  area.addEventListener(
+    'keydown',
+    e => {
     if (state.kind === 'nano') {
       if (nanoConfirmExit) {
         if (e.key.toLowerCase() === 'y') {
@@ -371,7 +379,9 @@ export function mountTerminalEditor(
       default:
         break
     }
-  })
+  },
+  opts,
+  )
 
   async function executeVimExCommand(raw: string): Promise<void> {
     const cmd = raw.replace(/^:+/, '').trim()
@@ -414,41 +424,49 @@ export function mountTerminalEditor(
     statusEl.dataset.error = 'true'
   }
 
-  exInput.addEventListener('keydown', e => {
-    if (e.key === 'Escape') {
-      e.preventDefault()
-      applyVimMode('normal')
-      return
-    }
-    if (e.key === 'Backspace' && exInput.value.length <= 1) {
-      e.preventDefault()
-      applyVimMode('normal')
-      return
-    }
-    if (e.key === 'Enter') {
-      e.preventDefault()
-      void executeVimExCommand(exInput.value)
-    }
-  })
-
-  container.addEventListener('click', e => {
-    const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-ed-action]')
-    if (!btn) return
-    const act = btn.dataset.edAction
-    if (act === 'vim-insert') applyVimMode('insert')
-    else if (act === 'vim-wq') void executeVimExCommand('wq')
-    else if (act === 'vim-qbang') void executeVimExCommand('q!')
-    else if (act === 'nano-save') {
-      void writeBuffer().then(lines => setStatus(`[ Wrote ${lines} lines to ${state.displayPath} ]   ^X Exit`))
-    } else if (act === 'nano-exit') {
-      if (!dirty) closeWith()
-      else {
-        nanoConfirmExit = true
-        setStatus('Save modified buffer before exit? Press Y (Yes), N (No), or Esc (Cancel)', true)
-        area.focus()
+  exInput.addEventListener(
+    'keydown',
+    e => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        applyVimMode('normal')
+        return
       }
-    }
-  })
+      if (e.key === 'Backspace' && exInput.value.length <= 1) {
+        e.preventDefault()
+        applyVimMode('normal')
+        return
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        void executeVimExCommand(exInput.value)
+      }
+    },
+    opts,
+  )
+
+  container.addEventListener(
+    'click',
+    e => {
+      const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-ed-action]')
+      if (!btn) return
+      const act = btn.dataset.edAction
+      if (act === 'vim-insert') applyVimMode('insert')
+      else if (act === 'vim-wq') void executeVimExCommand('wq')
+      else if (act === 'vim-qbang') void executeVimExCommand('q!')
+      else if (act === 'nano-save') {
+        void writeBuffer().then(lines => setStatus(`[ Wrote ${lines} lines to ${state.displayPath} ]   ^X Exit`))
+      } else if (act === 'nano-exit') {
+        if (!dirty) closeWith()
+        else {
+          nanoConfirmExit = true
+          setStatus('Save modified buffer before exit? Press Y (Yes), N (No), or Esc (Cancel)', true)
+          area.focus()
+        }
+      }
+    },
+    opts,
+  )
 
   return {
     focus() {
@@ -456,6 +474,7 @@ export function mountTerminalEditor(
       else area.focus()
     },
     destroy() {
+      abort.abort()
       container.innerHTML = ''
     },
   }

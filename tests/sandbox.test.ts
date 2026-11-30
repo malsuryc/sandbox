@@ -238,9 +238,20 @@ done
     assert.equal(session.jobs.length, 0)
     assert.equal(await session.readFile(firstGpuSweepMission.editableFile.path), fixedScript)
 
-    // Revert editable file restores broken starter template
+    // Revert editable file closes any stale vim/nano buffer on that script and restores starter template
+    const activeEditor = () => session.editor
+    await session.run('vim job.sh')
+    assert.equal(activeEditor()?.path, firstGpuSweepMission.editableFile.path)
     await session.revertEditableFile()
+    assert.equal(activeEditor(), null)
     assert.equal(await session.readFile(firstGpuSweepMission.editableFile.path), STARTER_JOB_SCRIPT)
+
+    // Reverting editable file does not close an editor buffer opened on an unrelated file
+    await session.run('nano notes.txt')
+    assert.equal(activeEditor()?.path, '/home/cadet/week2-first-job/notes.txt')
+    await session.revertEditableFile()
+    assert.equal(activeEditor()?.path, '/home/cadet/week2-first-job/notes.txt')
+    session.closeEditor()
   })
 })
 
@@ -303,6 +314,9 @@ describe('Engine A — Interactive srun --pty, ssh pam_slurm_adopt, cache lscpu,
     // Verify exported UI stylesheet never leaks unscoped :root, body, or bare element rules
     const css = readFileSync(new URL('../src/ui/workbench.css', import.meta.url), 'utf8')
     assert.doesNotMatch(css, /(^|\})\s*(:root|html|body|\*|button)\s*[,{]/m)
+    // Default workbench uses 2-column Terminal + Inspector; 3-column rules are scoped to [data-editor-pane='true']
+    assert.doesNotMatch(css, /\.sb-workbench\[data-layout='mission'\]\s*\.sb-pane:nth-child/)
+    assert.match(css, /\.sb-workbench\[data-editor-pane='true'\]\s*\{/)
   })
 
   it('records one-shot srun jobs, structured command logs, and compound && exit semantics', async () => {
@@ -632,5 +646,11 @@ describe('Package dist-lib invariants', () => {
     // Entrypoints index.js and ui.js stay lightweight (< 50 KB) with bash-runtime split out
     assert.ok(statSync(join(distLibDir, 'index.js')).size < 50_000)
     assert.ok(statSync(join(distLibDir, 'ui.js')).size < 50_000)
+
+    const uiIndexDts = readFileSync(join(distLibDir, 'types/ui/index.d.ts'), 'utf8')
+    assert.match(uiIndexDts, /\bmountTerminalEditor\b/)
+    assert.match(uiIndexDts, /\bmountSandbox\b/)
+    const workbenchDts = readFileSync(join(distLibDir, 'types/ui/workbench.d.ts'), 'utf8')
+    assert.match(workbenchDts, /\bshowScriptEditor\?:\s*boolean/)
   })
 })

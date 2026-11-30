@@ -878,6 +878,9 @@ export class SandboxSession {
   async revertEditableFile(): Promise<void> {
     await this.ready()
     if (!this.mission) return
+    if (this.activeEditorState?.path === this.mission.editableFile.path) {
+      this.activeEditorState = null
+    }
     await this.writeFile(this.mission.editableFile.path, this.mission.editableFile.initialContent)
     this.writeDraftStorage(this.mission.editableFile.initialContent)
     this.notify()

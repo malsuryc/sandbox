@@ -61,6 +61,7 @@ export const firstGpuSweepMission: MissionSpec = {
     'module avail',
     'nvidia-smi',
     'mkdir -p /scratch/cadet/results',
+    'vim job.sh',
     'sbatch job.sh',
     'sacct',
   ],
@@ -68,7 +69,7 @@ export const firstGpuSweepMission: MissionSpec = {
     'Try running `sinfo` and `module avail` first. Notice `nvidia-smi` fails on `login01` because login nodes have no GPUs attached.',
     'Before submitting a job whose `--output` points into `/scratch/cadet/results/`, create that directory with `mkdir -p /scratch/cadet/results`.',
     'Remember that `sbatch` starts a fresh shell on `gpu01`! Even if you ran `module load cuda/12.8` on `login01`, `job.sh` itself must contain `module load cuda/12.8`.',
-    'Inside `job.sh`, set `#SBATCH --gpus-per-node=1`, `#SBATCH --output=/scratch/cadet/results/slurm-%j.out`, add `module load cuda/12.8`, and loop: `for n in 1024 4096 16384; do vec_bench --n "$n" >> "$OUT_CSV"; done`.',
+    'Open `job.sh` with `vim job.sh` (or `nano job.sh`), set `#SBATCH --gpus-per-node=1` and `#SBATCH --output=/scratch/cadet/results/slurm-%j.out`, add `module load cuda/12.8`, and loop: `for n in 1024 4096 16384; do vec_bench --n "$n" >> "$OUT_CSV"; done`.',
   ],
   checkpoints: [
     {

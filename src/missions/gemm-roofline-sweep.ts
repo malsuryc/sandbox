@@ -58,6 +58,7 @@ export const gemmRooflineSweepMission: MissionSpec = {
     'lscpu',
     'module avail',
     'mkdir -p /scratch/cadet/results',
+    'vim gemm_job.sh',
     'sbatch gemm_job.sh',
     'sacct',
     'cat /scratch/cadet/results/gemm_roofline.csv',
@@ -65,7 +66,7 @@ export const gemmRooflineSweepMission: MissionSpec = {
   hints: [
     'Run `lscpu` or `module avail` first. Notice `gemm_bench` is refused on `login01` and requires loading `gcc/13.2` (or `cuda/12.8`).',
     'Create the scratch output directory before submitting: `mkdir -p /scratch/cadet/results`.',
-    'In `gemm_job.sh`, update `#SBATCH --output=/scratch/cadet/results/slurm-%j.out` and add `module load gcc/13.2` before calling `gemm_bench`.',
+    'Open `gemm_job.sh` with `vim gemm_job.sh` (or `nano gemm_job.sh`), update `#SBATCH --output=/scratch/cadet/results/slurm-%j.out`, and add `module load gcc/13.2` before calling `gemm_bench`.',
     'Replace the single `gemm_bench` line with `for k in naive_ijk reordered_ikj tiled_b32 simd128; do gemm_bench --csv --kernel "$k" --n 256 --tile 32 >> "$OUT_CSV"; done`.',
   ],
   checkpoints: [

@@ -12,6 +12,12 @@ export interface MountSandboxOptions extends SandboxSessionOptions {
     readonly theme?: 'light' | 'dark';
     /** Starter command chips shown in Playground mode when `mission` is omitted. */
     readonly playgroundStarters?: readonly string[];
+    /**
+     * Show the side-by-side batch script `<textarea>` pane in Guided Mission mode.
+     * Defaults to `false` so the interactive terminal (`vim` / `nano`) and live Inspector
+     * share the full width; pass `true` to opt into the legacy 3-column script pane.
+     */
+    readonly showScriptEditor?: boolean;
     /** Fired the first time a guided mission reaches all checkpoints passed. */
     readonly onComplete?: (evaluation: MissionEvaluation) => void;
 }

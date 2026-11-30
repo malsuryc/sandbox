@@ -7,7 +7,7 @@ Zero-backend HPC cluster & micro-kernel sandbox (**Engine A**: `just-bash` + **S
 | Import specifier | Purpose | DOM / CSS? |
 | --- | --- | --- |
 | `@malsuryc/sandbox` | Headless core: `SandboxSession`, `CompatShell`, `hpc4Profile`, and TypeScript contracts (`ClusterProfile`, `MissionSpec`, `Panel`, etc.) | None (runs in Node & browser) |
-| `@malsuryc/sandbox/ui` | Embeddable UI widget: `mountSandbox(el, options)` (Guided Practice 3-pane or Free Playground 2-pane, plus in-terminal `vim`/`nano` modal buffers) | Browser DOM only |
+| `@malsuryc/sandbox/ui` | Embeddable UI widgets: `mountSandbox(el, options)` (2-pane Terminal + Live Inspector with in-terminal `vim`/`nano` modal buffers; optional `showScriptEditor: true` 3-pane mode) and `mountTerminalEditor` | Browser DOM only |
 | `@malsuryc/sandbox/ui/styles.css` | Strictly `.sb-root`-scoped stylesheet (zero `:root`/`body`/global leaks; customizable via `--sb-*` CSS variables; zero bundled fonts) | Scoped CSS |
 | `@malsuryc/sandbox/missions` | Reference missions (`firstGpuSweepMission`, `gemmRooflineSweepMission`) | None |
 | `@malsuryc/sandbox/kernels` | Compute Kernel Arena (**Engine B**): freestanding `wasm32+simd128` Worker + WebGPU `WGSL` runner (`naive`, `var<workgroup>`, `4×4` register-coarsened), live `Tile B` explorer, SVG Roofline, and `climbTheRooflineMission` | Headless session + `.sb-root` Arena UI |
@@ -40,7 +40,7 @@ const handle = await mountSandbox(container, {
   storageKeyPrefix: 'hub-sandbox',
 })
 
-// Or Guided Practice mode (3-pane Script Editor + Terminal + Inspector + live checkpoints):
+// Or Guided Practice mode (2-pane Terminal + Inspector + live checkpoints; edit scripts via vim/nano):
 const missionHandle = await mountSandbox(container, {
   chrome: 'embedded',
   mission: myCustomMission,

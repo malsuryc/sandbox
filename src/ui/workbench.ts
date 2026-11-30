@@ -15,6 +15,12 @@ export interface MountSandboxOptions extends SandboxSessionOptions {
   readonly theme?: 'light' | 'dark'
   /** Starter command chips shown in Playground mode when `mission` is omitted. */
   readonly playgroundStarters?: readonly string[]
+  /**
+   * Show the side-by-side batch script `<textarea>` pane in Guided Mission mode.
+   * Defaults to `false` so the interactive terminal (`vim` / `nano`) and live Inspector
+   * share the full width; pass `true` to opt into the legacy 3-column script pane.
+   */
+  readonly showScriptEditor?: boolean
   /** Fired the first time a guided mission reaches all checkpoints passed. */
   readonly onComplete?: (evaluation: MissionEvaluation) => void
 }
@@ -62,8 +68,10 @@ export async function mountSandbox(
   options: MountSandboxOptions = {},
 ): Promise<SandboxWorkbenchHandle> {
   const mission = options.mission
+  const showScriptEditor = Boolean(mission && options.showScriptEditor)
   const chrome: SandboxChromeMode = options.chrome ?? 'standalone'
   const layout = mission ? 'mission' : 'playground'
+  const editorPaneAttr = showScriptEditor ? ' data-editor-pane="true"' : ''
   const starters = mission ? mission.starterCommands : (options.playgroundStarters ?? DEFAULT_PLAYGROUND_STARTERS)
 
   const session = new SandboxSession({
@@ -137,31 +145,32 @@ export async function mountSandbox(
         </div>`
       : ''
 
-  const scriptPaneHtml = mission
-    ? `<section class="sb-pane" aria-label="Batch script editor">
-        <div class="sb-pane-head">
-          <span class="sb-pane-title">${escapeHtml(mission.editableFile.label)}</span>
-          <button type="button" class="sb-btn-primary" data-action="submit-sbatch" title="Save and run sbatch on login01 (Ctrl/Cmd+Enter)">sbatch ${escapeHtml(mission.editableFile.path.split('/').at(-1) ?? 'job.sh')}</button>
-        </div>
-        <textarea
-          class="sb-editor"
-          data-role="script-editor"
-          spellcheck="false"
-          aria-label="${escapeHtml(mission.editableFile.label)} editor"
-        ></textarea>
-        <div class="sb-editor-foot">
-          <span data-role="sync-status">Synced with ${escapeHtml(mission.editableFile.path)}</span>
-          <span>Ctrl/Cmd+Enter submits</span>
-        </div>
-      </section>`
-    : ''
+  const scriptPaneHtml =
+    mission && showScriptEditor
+      ? `<section class="sb-pane" aria-label="Batch script editor">
+          <div class="sb-pane-head">
+            <span class="sb-pane-title">${escapeHtml(mission.editableFile.label)}</span>
+            <button type="button" class="sb-btn-primary" data-action="submit-sbatch" title="Save and run sbatch on login01 (Ctrl/Cmd+Enter)">sbatch ${escapeHtml(mission.editableFile.path.split('/').at(-1) ?? 'job.sh')}</button>
+          </div>
+          <textarea
+            class="sb-editor"
+            data-role="script-editor"
+            spellcheck="false"
+            aria-label="${escapeHtml(mission.editableFile.label)} editor"
+          ></textarea>
+          <div class="sb-editor-foot">
+            <span data-role="sync-status">Synced with ${escapeHtml(mission.editableFile.path)}</span>
+            <span>Ctrl/Cmd+Enter submits</span>
+          </div>
+        </section>`
+      : ''
 
   root.innerHTML = `
     <div class="sb-root" data-chrome="${chrome}"${themeAttr}>
       <div class="sb-shell" data-chrome="${chrome}">
         ${topbarHtml}
         ${briefHtml}
-        <${workbenchTag} class="sb-workbench is-${layout}" data-layout="${layout}">
+        <${workbenchTag} class="sb-workbench is-${layout}" data-layout="${layout}"${editorPaneAttr}>
           ${scriptPaneHtml}
 
           <section class="sb-pane sb-terminal-pane" aria-label="Interactive cluster shell">
@@ -363,7 +372,8 @@ export async function mountSandbox(
             <div class="sb-preview-head">
               <span>${escapeHtml(previewPath)}</span>
               <div style="display:flex;gap:4px">
-                <button type="button" data-edit-file="${escapeHtml(previewPath)}">vim</button>
+                <button type="button" data-edit-file="${escapeHtml(previewPath)}" data-edit-kind="vim">vim</button>
+                <button type="button" data-edit-file="${escapeHtml(previewPath)}" data-edit-kind="nano">nano</button>
                 <button type="button" data-action="close-preview">Close</button>
               </div>
             </div>
@@ -643,7 +653,8 @@ export async function mountSandbox(
 
       const fileToEdit = target.dataset.editFile
       if (fileToEdit) {
-        void session.openEditor('vim', fileToEdit)
+        const kind = target.dataset.editKind === 'nano' ? 'nano' : 'vim'
+        void session.openEditor(kind, fileToEdit)
         return
       }
 
@@ -666,10 +677,18 @@ export async function mountSandbox(
           transcript.innerHTML = `<div class="sb-banner-note">Playground reset to clean starter files.</div>`
           return refreshUi()
         })
-      } else if (action === 'revert-script' && mission && editor && syncStatus) {
+      } else if (action === 'revert-script' && mission) {
         void session.revertEditableFile().then(async () => {
-          editor.value = (await session.readFile(mission.editableFile.path)) ?? mission.editableFile.initialContent
-          syncStatus.textContent = `Reverted ${mission.editableFile.path} to starter`
+          if (editor && syncStatus) {
+            editor.value = (await session.readFile(mission.editableFile.path)) ?? mission.editableFile.initialContent
+            syncStatus.textContent = `Reverted ${mission.editableFile.path} to starter`
+          } else {
+            const note = document.createElement('div')
+            note.className = 'sb-banner-note'
+            note.textContent = `Reverted ${mission.editableFile.label} back to the starter template.`
+            transcript.appendChild(note)
+            transcript.scrollTop = transcript.scrollHeight
+          }
           await refreshUi()
         })
       }
